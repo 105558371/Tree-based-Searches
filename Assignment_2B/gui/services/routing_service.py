@@ -86,7 +86,11 @@ def top_paths(nodes, edges, origin, dest, k):
     return sorted(accepted, key=lambda p: (sum(edges[e] for e in pairwise(p)), p))
 
 
-def routes(graph, forecast, origin, destination, k, horizon=15):
+def routes(graph, forecast, origin, destination, k, horizon=15, approaches=None):
+    """Up to k fastest routes. The models predict each site's total flow (all approaches). With `approaches`
+    (site -> number of approaches) an edge A->B uses B's flow per approach, i.e. the flow on one road into B,
+    which is what the flow-speed curve describes; site totals are mostly above its capacity of 1500 veh/h
+    in the daytime, which would give every road the same capped speed whatever the prediction."""
     if origin not in forecast.ids or destination not in forecast.ids:
         raise ValueError("Unknown origin or destination site.")
     if type(k) is not int or not 1 <= k <= 5:
@@ -96,10 +100,11 @@ def routes(graph, forecast, origin, destination, k, horizon=15):
     flows = forecast.snapshot(horizon)
     details, costs = {}, {}
     for (a, b), (km, geometry) in graph.items():
-        flow = float(flows[b])
+        flow = float(flows[b]) / (approaches.get(b, 1) if approaches else 1)
         seconds = edge_cost(km, flow)
         costs[a, b] = seconds
-        details[a, b] = {"From": a, "To": b, "Road km": km, "B flow (veh/15 min)": flow,
+        details[a, b] = {"From": a, "To": b, "Road km": km,
+                         ("B flow per approach (veh/15 min)" if approaches else "B flow (veh/15 min)"): flow,
                          "Speed (km/h)": flow_to_speed(4 * flow), "Seconds": seconds}
     result = []
     for path in top_paths(forecast.ids, costs, origin, destination, k):

@@ -15,5 +15,9 @@
   "roads": [
     "../research/external/road_edges.csv",
     "cache/road_edges.csv"
+  ],
+  "traffic_oct2006": [
+    "../research/cache/traffic_oct2006.npz",
+    "cache/traffic_oct2006.npz"
   ]
 }

@@ -13,7 +13,7 @@ EXPECTED_ERRORS = (ValueError, KeyError, OSError, ImportError)
 
 
 def time_controls(days, dataset, cfg):
-    eligible = [d for d in days if dataset != ds.RESEARCH or d.year >= 2025]
+    eligible = [d for d in days if pd.Timestamp(d) >= ds.SPLITS[dataset][1]]   # held-out test days only
     if not eligible:
         raise ds.Unavailable("No held-out dates available.")
     day = st.sidebar.selectbox("Local date", eligible, key=f"day_{dataset}")
@@ -84,7 +84,9 @@ def road_page(cfg, dataset, sites, days, build_deck):
         reasons.append(f"Directed road graph unavailable. {exc}")
         graph = None
     def calculate():
-        return {r: routing.routes(graph, models.forecast(dataset, r, when, cfg), o, d, k) for r in [model, *compare]}
+        per_approach = ds.approaches() if cfg.get("flow_per_approach", True) else None
+        return {r: routing.routes(graph, models.forecast(dataset, r, when, cfg), o, d, k, approaches=per_approach)
+                for r in [model, *compare]}
     result = action("Find Routes", (dataset, when, model, tuple(compare), o, d, k),
                     " ".join(dict.fromkeys(r for r in reasons if r)), calculate, button_area=st)
     left, center, right = st.columns([1.1, 2.7, 1.2])
@@ -201,17 +203,21 @@ def evaluation_page(cfg, dataset, sites, days):
     metric = st.sidebar.selectbox("Metric", ["MAE", "RMSE", "MAPE"])
     h = st.sidebar.selectbox("Evaluation horizon (minutes)", ds.HORIZONS, index=ds.HORIZONS.index(cfg["horizon"]))
     # selected by default: the three assignment models, plus LSTM/GRU on flow + time only (the effect of the features)
-    defaults = [r for r in (*metrics.MAIN, "lstm", "gru") if r in docs]
-    runs = list(docs) if st.sidebar.checkbox("Advanced experiments") else defaults + [r for r in ("gwn",) if r in docs]
+    if dataset == ds.RESEARCH:
+        defaults = [r for r in (*metrics.MAIN, "lstm", "gru") if r in docs]
+        basic = defaults + [r for r in ("gwn",) if r in docs]
+    else:
+        defaults = basic = [r for r in metrics.OCT2006 if r in docs]
+    runs = list(docs) if st.sidebar.checkbox("Advanced experiments") else basic
     chosen = st.sidebar.multiselect("Compare recorded models", runs, default=defaults, format_func=metrics.label)
     if not chosen:
         st.info("Choose a recorded model.")
         return
     unit = "%" if metric == "MAPE" else UNITS
-    held_out = [day for day in days if day.year >= 2025]
+    held_out = [day for day in days if pd.Timestamp(day) >= ds.SPLITS[dataset][1]]
     st.caption(f"Held-out {held_out[0]} – {held_out[-1]} · {metric} ({unit}) · Lower is better. "
                "Observed targets only. MAPE uses observed counts ≥10. Fold scores are excluded.")
-    table = metrics.scores(docs, chosen, metric)
+    table = metrics.scores(docs, chosen, metric, ds.TEST_KEYS[dataset])
     selected = table[table["Horizon (min)"] == h]
     st.dataframe(selected, hide_index=True)
     if selected[metric].notna().any():

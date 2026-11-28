@@ -1,7 +1,14 @@
 """Turn the data/ site totals into model-ready arrays, shared by every model
 (LSTM, GRU, Graph WaveNet) so they all train and test on exactly the same data.
 
-Output (research/cache/traffic.npz):
+Two datasets, same processing (--dataset):
+    2014_2026  VicRoads site totals 2014-2026 (default)  -> research/cache/traffic.npz
+               train 2014-2023, validate 2024, test 2025-2026
+    oct2006    the assignment's October 2006 data (data/make_oct2006.py)  -> research/cache/traffic_oct2006.npz
+               train 1-21 Oct, validate 22-25 Oct, test 26-31 Oct; flow and time of day only
+               (no weather or calendar features: the weather archive starts in 2014)
+
+Output:
     flow       [T, N] vehicles per 15 min, gaps filled (model input)
     mask       [T, N] True where the count was really observed (used for loss/metrics)
     times      [T]    timestamps, 15-minute steps
@@ -12,17 +19,21 @@ Output (research/cache/traffic.npz):
 Gap filling: gaps up to 1 hour are linearly interpolated; longer gaps use that
 site's average for the same weekday and time of day (from the training years only).
 """
+import argparse
 import pathlib
 import numpy as np
 import pandas as pd
 from external_features import build_features
 
 ROOT = pathlib.Path(__file__).resolve().parent
-SRC = ROOT.parent / "data" / "site_totals_15min_2014_2026.csv.gz"
 SITES = ROOT.parent / "core" / "sites_aligned.json"   # corrected positions (core/coords_mapping.py)
-OUT = ROOT / "cache" / "traffic.npz"
-
-TRAIN_END = "2023-12-31 23:45"   # train 2014-2023, validate 2024, test 2025-2026
+DATASETS = {   # name -> (site totals, output, last training slot, external features)
+    "2014_2026": (ROOT.parent / "data" / "site_totals_15min_2014_2026.csv.gz", ROOT / "cache" / "traffic.npz",
+                  "2023-12-31 23:45", True),
+    "oct2006": (ROOT.parent / "data" / "site_totals_15min_oct2006.csv.gz", ROOT / "cache" / "traffic_oct2006.npz",
+                "2006-10-21 23:45", False),
+}
+SRC, OUT, TRAIN_END, EXT = DATASETS["2014_2026"]
 VCOLS = [f"V{i:02d}" for i in range(96)]
 
 
@@ -64,12 +75,16 @@ def gaussian_adjacency(lat, lon, threshold=0.1):
 
 
 def main():
+    global SRC, OUT, TRAIN_END, EXT
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dataset", choices=list(DATASETS), default="2014_2026")
+    SRC, OUT, TRAIN_END, EXT = DATASETS[ap.parse_args().dataset]
     wide, coords = load_wide()
     mask = wide.notna().to_numpy()
     flow = fill_gaps(wide).to_numpy(np.float32)
     lat, lon = coords.lat.to_numpy(), coords.lon.to_numpy()
     OUT.parent.mkdir(exist_ok=True)
-    ext = {f"ext_{k}": v for k, v in build_features(wide.index).items()}
+    ext = {f"ext_{k}": v for k, v in build_features(wide.index).items()} if EXT else {}
     np.savez_compressed(OUT, flow=flow, mask=mask, times=wide.index.to_numpy(),
                         sites=wide.columns.to_numpy(), lat=lat, lon=lon,
                         adj=gaussian_adjacency(lat, lon), **ext)

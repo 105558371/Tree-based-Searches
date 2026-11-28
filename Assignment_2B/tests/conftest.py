@@ -99,7 +99,7 @@ def smoke(real_inputs, monkeypatch):
 @pytest.fixture
 def ui(monkeypatch, sites, graph, tmp_path):
     calls = []
-    monkeypatch.setattr(ds, "catalog", lambda dataset: (sites, [date(2006, 10, 1) if dataset == ds.ASSIGNMENT else date(2025, 1, 1)]))
+    monkeypatch.setattr(ds, "catalog", lambda dataset: (sites, [date(2006, 10, 27) if dataset == ds.ASSIGNMENT else date(2025, 1, 1)]))
     monkeypatch.setattr(routing, "road_graph", lambda cfg, selected: graph)
     def availability(dataset, model, cfg):
         if dataset != ds.RESEARCH:

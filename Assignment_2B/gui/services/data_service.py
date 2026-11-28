@@ -15,6 +15,11 @@ DATASETS = {ASSIGNMENT: "site_totals_15min_oct2006.csv.gz",
 SLOTS = [f"V{i:02}" for i in range(96)]
 STEP = pd.Timedelta(minutes=15)
 HORIZONS = (15, 30, 45, 60)
+# validation start (scaling and gap profiles use the time before it) and held-out test start, as in research/train.py
+SPLITS = {RESEARCH: (pd.Timestamp("2024-01-01"), pd.Timestamp("2025-01-01")),
+          ASSIGNMENT: (pd.Timestamp("2006-10-22"), pd.Timestamp("2006-10-26"))}
+TEST_KEYS = {RESEARCH: "test_2025_2026", ASSIGNMENT: "test_oct2006"}   # key of the test scores in *_metrics.json
+TRAFFIC_KEYS = {RESEARCH: "traffic", ASSIGNMENT: "traffic_oct2006"}    # replay.json entry with the cache paths
 
 
 class Unavailable(ValueError):
@@ -73,6 +78,13 @@ def catalog(dataset):
     return sites, sorted(rows.Date.dt.date.unique())
 
 
+@lru_cache(maxsize=1)
+def approaches():
+    """Approaches (detector groups) per site, as counted in the assignment's October 2006 data."""
+    rows = pd.read_csv(ROOT / "data" / DATASETS[ASSIGNMENT], usecols=["SCATS Number", "N_APPROACHES"])
+    return rows.groupby("SCATS Number").N_APPROACHES.max().astype(int).to_dict()
+
+
 def wide_counts(rows):
     check_schema(rows.columns)
     validate_days(rows)
@@ -97,14 +109,15 @@ class ReplayData:
     std: np.ndarray
     profile: np.ndarray
     external: dict
+    held_out: pd.Timestamp = SPLITS[RESEARCH][1]
 
     def position(self, origin, history, steps=4):
         ts = pd.Timestamp(origin)
         i = self.times.get_indexer([ts])[0]
         if ts.tzinfo is not None or i < history or i + steps > len(self.times):
             raise ValueError("Time must be aligned, in coverage, with sufficient input and target intervals.")
-        if ts < pd.Timestamp("2025-01-01"):
-            raise ValueError("Choose a date in the held-out research period.")
+        if ts < self.held_out:
+            raise ValueError("Choose a date in the held-out test period.")
         if not self.mask[i-history:i].any():
             raise Unavailable("No observed traffic in the input history.")
         return i
@@ -121,8 +134,8 @@ class ReplayData:
         return np.where(open_at_cutoff, self.profile[slots], self.flow[start:stop])
 
 
-@lru_cache(maxsize=1)
-def load_cache(path, stamp, ids):
+@lru_cache(maxsize=2)
+def load_cache(path, stamp, ids, dataset=RESEARCH):
     with np.load(path, allow_pickle=False) as cache:
         times = pd.DatetimeIndex(cache["times"])
         sites = tuple(cache["sites"].tolist())
@@ -135,7 +148,7 @@ def load_cache(path, stamp, ids):
             or not np.isfinite(flow).all() or (flow < 0).any()
             or any(v.shape != (len(times),) for v in ext.values())):
         raise ValueError("Incompatible traffic cache schema, site order, mask or timestamps.")
-    train = times < "2024-01-01"
+    train = times < SPLITS[dataset][0]
     if not train.any():
         raise ValueError("Cache lacks training-period scaling data.")
     training = flow[train]
@@ -144,4 +157,4 @@ def load_cache(path, stamp, ids):
     slots = idx.day_of_week * 96 + idx.hour * 4 + idx.minute // 15
     observed = pd.DataFrame(np.where(mask[train], training, np.nan))
     profile = observed.groupby(slots).mean().reindex(range(672)).fillna(0).to_numpy(np.float32)
-    return ReplayData(times, sites, flow, mask, adj, mean, std, profile, ext)
+    return ReplayData(times, sites, flow, mask, adj, mean, std, profile, ext, SPLITS[dataset][1])

@@ -7,15 +7,16 @@ from functools import lru_cache
 import numpy as np
 import pandas as pd
 
-from .data_service import (RESEARCH, STEP, HORIZONS, ROOT, Unavailable, artifact, catalog,
-                           config, load_cache)
-from .metrics_service import BASE, ENSEMBLE, LOGS, MAIN, MEMBERS, RECIPE, RECIPE_RUNS, WEIGHTS
+from .data_service import (ASSIGNMENT, RESEARCH, STEP, HORIZONS, ROOT, TRAFFIC_KEYS, Unavailable, artifact,
+                           catalog, config, load_cache)
+from .metrics_service import (BASE, ENSEMBLE, LOGS, MAIN, MAIN_2006, MEMBERS, OCT2006, RECIPE, RECIPE_RUNS,
+                              WEIGHTS)
 
 
 def model_choices(dataset, advanced=False):
     if dataset == RESEARCH:
         return (*MAIN, *BASE, *MEMBERS) if advanced else MAIN
-    return ("lstm", "gru", "cnn")
+    return OCT2006 if advanced else MAIN_2006
 
 
 def horizons(dataset, run, cfg):
@@ -23,7 +24,7 @@ def horizons(dataset, run, cfg):
 
 
 def manifest(run):
-    if run not in (*BASE, *RECIPE_RUNS, ENSEMBLE):
+    if run not in (*BASE, *RECIPE_RUNS, ENSEMBLE, *OCT2006):
         raise Unavailable("No verified inference recipe for this model.")
     path = LOGS / f"{run}_metrics.json"
     if not path.is_file():
@@ -41,8 +42,8 @@ def members(run):
 
 
 def availability(dataset, run, cfg):
-    if dataset != RESEARCH:
-        return "Assignment replay requires verified October 2006 checkpoints, preprocessing and evaluation evidence."
+    if dataset == ASSIGNMENT:
+        return availability_2006(run, cfg)
     try:
         artifact(cfg["traffic"])
         for member in members(run):
@@ -53,12 +54,28 @@ def availability(dataset, run, cfg):
             if (args.get("model", kind) != kind or args.get("features", "base") != features
                     or doc.get("features", "base") != features or args.get("clean") or args.get("fold")
                     or type(args.get("in_steps", 12)) is not int or args.get("in_steps", 12) < 1
-                    or args.get("tsf_cols") or args.get("hp") or args.get("train_end", "2024-01-01") != "2024-01-01"):
+                    or args.get("tsf_cols") or args.get("hp") or args.get("train_end") not in (None, "", "2024-01-01") or args.get("dataset", "2014_2026") != "2014_2026"):
                 raise Unavailable(f"Unsupported checkpoint recipe: {member}")
             if not (WEIGHTS / f"{member}.pt").is_file():
                 raise Unavailable(f"Missing checkpoint: {member}.pt")
             if member in RECIPE_RUNS and not (ROOT / "research/external/mcg_events.csv").is_file():
                 raise Unavailable("Missing local mcg_events.csv.")
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    return ""
+
+
+def availability_2006(run, cfg):
+    """Models trained on the assignment's October 2006 data: flow and time of day only."""
+    try:
+        if run not in OCT2006:
+            raise Unavailable("No October 2006 checkpoint for this model.")
+        artifact(cfg[TRAFFIC_KEYS[ASSIGNMENT]])
+        args = manifest(run).get("args", {})
+        if args.get("dataset") != "oct2006" or args.get("features") != "base" or args.get("in_steps", 12) != 12:
+            raise Unavailable(f"Unsupported checkpoint recipe: {run}")
+        if not (WEIGHTS / f"{run}.pt").is_file():
+            raise Unavailable(f"Missing checkpoint: {run}.pt")
     except (OSError, ValueError) as exc:
         return str(exc)
     return ""
@@ -111,7 +128,6 @@ def inputs(data, i, steps, advanced=False, exo=None):
 def network(run, weight_stamp, cache_path, cache_stamp, ids, steps, channels):
     import torch
     from Assignment_2B.research import gnn_models, graph_wavenet, more_models, rnn_models
-    data = load_cache(cache_path, cache_stamp, ids)
     state = torch.load(WEIGHTS / f"{run}.pt", map_location="cpu", weights_only=True)
     n = len(ids)
     if run.split("_")[0] in ("lstm", "gru"):
@@ -125,6 +141,7 @@ def network(run, weight_stamp, cache_path, cache_stamp, ids, steps, channels):
             raise Unavailable("Graph WaveNet checkpoint has an unexpected site support.")
         net = graph_wavenet.GraphWaveNet(n, supports, in_dim=channels)
     elif run == "stgcn":
+        data = load_cache(cache_path, cache_stamp, ids)
         net = gnn_models.STGCN(n, torch.as_tensor(data.adj), in_dim=channels, in_steps=steps)
     elif run == "agcrn":
         net = gnn_models.AGCRN(n, in_dim=channels)
@@ -132,7 +149,7 @@ def network(run, weight_stamp, cache_path, cache_stamp, ids, steps, channels):
         net = gnn_models.MTGNN(n, in_dim=channels, in_steps=steps)
     elif run == "stid":
         net = more_models.STID(n, in_steps=steps)
-    elif run == "staeformer" or run in MEMBERS:
+    elif run.split("_")[0] == "staeformer":
         net = more_models.STAEformer(n, in_steps=steps, exo_dim=channels-3 if channels > 2 else 0)
     else:
         raise Unavailable("Unsupported architecture.")
@@ -184,9 +201,9 @@ def forecast(dataset, run, origin, cfg=None):
     sites, days = catalog(dataset)
     if origin.date() not in days:
         raise ValueError("Date absent from the recorded dataset.")
-    path = artifact(cfg["traffic"])
+    path = artifact(cfg[TRAFFIC_KEYS[dataset]])
     key = (path, path.stat().st_mtime_ns, tuple(sites.site_id))
-    data = load_cache(*key)
+    data = load_cache(*key, dataset)
     outputs = []
     for member in members(run):
         advanced = member in RECIPE_RUNS

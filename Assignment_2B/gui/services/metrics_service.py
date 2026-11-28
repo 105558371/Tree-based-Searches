@@ -5,7 +5,7 @@ from math import isfinite
 import numpy as np
 import pandas as pd
 
-from .data_service import HORIZONS, RESEARCH, ROOT
+from .data_service import ASSIGNMENT, HORIZONS, RESEARCH, ROOT, TEST_KEYS
 
 LOGS = ROOT / "outputs/logs/research"
 WEIGHTS = ROOT / "outputs/weights/research"
@@ -17,30 +17,35 @@ LSTM_BEST, GRU_BEST = ("lstm_" + RECIPE.replace("+", "-") + "_final_s0", "gru_" 
 RECIPE_RUNS = (LSTM_BEST, GRU_BEST, *MEMBERS)    # runs that read the full feature recipe (4 weeks of history)
 MAIN = (LSTM_BEST, GRU_BEST, ENSEMBLE)           # the three assignment models: LSTM, GRU and STAEformer
 BASE = ("lstm", "gru", "gwn", "staeformer", "stgcn", "agcrn", "mtgnn", "stid")   # flow + time of day only
+# the same three models trained on the assignment's October 2006 data (research/train.py --dataset oct2006)
+OCT2006 = tuple(f"{m}_oct2006_s{i}" for i in range(3) for m in ("lstm", "gru", "staeformer"))
+MAIN_2006 = OCT2006[:3]                          # seed 0 of each
 LABELS = {LSTM_BEST: "LSTM", GRU_BEST: "GRU", ENSEMBLE: "STAEformer (3-seed ensemble)",
           "lstm": "LSTM (flow + time only)", "gru": "GRU (flow + time only)", "gwn": "Graph WaveNet",
           "staeformer": "STAEformer (flow + time only)"}
 
 
 def label(run):
+    if run in OCT2006:
+        kind, _, seed = run.split("_")
+        return f"{LABELS.get(kind, kind.upper()).split(' (')[0]} · seed {seed[1:]}"
     return LABELS.get(run, run.upper() if run in BASE else run)
 
 
 def records(dataset, folder=LOGS):
-    if dataset != RESEARCH:
-        return {}
+    key = TEST_KEYS.get(dataset)
     result = {}
     for path in sorted(folder.glob("*_metrics.json")):
         run = path.name.removesuffix("_metrics.json")
         if "_cv5" in run:
             continue
         doc = json.loads(path.read_text(encoding="utf-8"))
-        if "test_2025_2026" in doc:
+        if key in doc:
             result[run] = doc
     return result
 
 
-def scores(docs, runs, metric):
+def scores(docs, runs, metric, key=TEST_KEYS[RESEARCH]):
     rows = []
     for run in runs:
         doc = docs[run]
@@ -48,7 +53,7 @@ def scores(docs, runs, metric):
         if isinstance(features, list):
             features = f"{len(features)} tabular features"
         for h in HORIZONS:
-            value = ((doc.get("test_2025_2026") or {}).get(f"{h}min") or {}).get(metric)
+            value = ((doc.get(key) or {}).get(f"{h}min") or {}).get(metric)
             valid = type(value) in (int, float) and isfinite(value) and value >= 0
             rows.append((label(run), h, value if valid else np.nan, features))
     return pd.DataFrame(rows, columns=["Model", "Horizon (min)", metric, "Features"])

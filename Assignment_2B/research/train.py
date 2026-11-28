@@ -64,6 +64,10 @@ TRAIN_END = VAL_START   # --train-end: training windows have their first target 
 MODEL_HP = {}           # --hp: STAEformer keyword arguments
 FOLD = None             # --fold: (k, K) for blocked K-fold cross-validation on 2014-2024
 TSF_COLS = ""           # --tsf-cols: which tsfresh columns the "tsf" group uses ("" = all)
+# --dataset: cache file (prepare_data.py --dataset), validation start, test start, key of the test scores
+DATASETS = {"2014_2026": ("traffic.npz", "2024-01-01", "2025-01-01", "test_2025_2026"),
+            "oct2006": ("traffic_oct2006.npz", "2006-10-22", "2006-10-26", "test_oct2006")}
+CACHE, TEST_KEY = "traffic.npz", "test_2025_2026"
 
 
 EXT_FLAGS = ["public_holiday", "school_holiday", "lockdown"]
@@ -102,7 +106,7 @@ def fill_gaps(wide):
 
 def load(device, features="base"):
     groups = parse_features(features)
-    d = np.load(ROOT / "cache" / "traffic.npz", allow_pickle=True)
+    d = np.load(ROOT / "cache" / CACHE, allow_pickle=True)
     flow, mask, times = d["flow"], d["mask"], d["times"].astype("datetime64[m]")
     if CLEAN:   # sensor faults become gaps: no loss or metric on them, inputs filled as in prepare_data.py
         mask = mask & ~np.load(ROOT / "cache" / "fault_mask.npy")
@@ -272,18 +276,24 @@ def main():
     ap.add_argument("--clean", action="store_true")
     ap.add_argument("--hp", default="")
     ap.add_argument("--weight-decay", type=float, default=1e-4)
-    ap.add_argument("--train-end", default="2024-01-01")
+    ap.add_argument("--train-end", default="", help="default: the validation start of --dataset")
+    ap.add_argument("--dataset", choices=list(DATASETS), default="2014_2026",
+                    help="oct2006 = the assignment's October 2006 data (train 1-21, validate 22-25, test 26-31 Oct)")
     ap.add_argument("--init", default="")
     ap.add_argument("--fold", default="", help="k/K, e.g. 0/5")
     ap.add_argument("--tsf-cols", default="")
     ap.add_argument("--no-test", action="store_true", help="skip the test-period evaluation (used by tune.py)")
     args = ap.parse_args()
 
-    global IN_STEPS, CLEAN, TRAIN_END, MODEL_HP, FOLD, TSF_COLS
+    global IN_STEPS, CLEAN, TRAIN_END, MODEL_HP, FOLD, TSF_COLS, CACHE, TEST_KEY, VAL_START, TEST_START
+    CACHE, val_start, test_start, TEST_KEY = DATASETS[args.dataset]
+    VAL_START, TEST_START = np.datetime64(val_start), np.datetime64(test_start)
+    if args.dataset == "oct2006" and args.features != "base":
+        raise SystemExit("the October 2006 data has flow and time of day only: use --features base")
     TSF_COLS = args.tsf_cols
     IN_STEPS = args.in_steps        # read by load(), batch() and the model builders
     CLEAN = args.clean
-    TRAIN_END = np.datetime64(args.train_end)
+    TRAIN_END = np.datetime64(args.train_end or val_start)
     MODEL_HP = parse_hp(args.hp)
     FOLD = tuple(map(int, args.fold.split("/"))) if args.fold else None
     if MODEL_HP and args.model not in ("staeformer", "lstm", "gru", "agcrn"):
@@ -304,7 +314,8 @@ def main():
     if args.init:
         model.load_state_dict(torch.load(WEIGHTS / f"{args.init}.pt", map_location=device))
     run = (args.model + ("" if args.features == "base" else "_" + args.features.replace("+", "-"))
-           + ("_clean" if args.clean else "") + (f"_{args.tag}" if args.tag else ""))
+           + ("_clean" if args.clean else "") + ("_oct2006" if args.dataset == "oct2006" else "")
+           + (f"_{args.tag}" if args.tag else ""))
     ckpt = WEIGHTS / f"{run}.pt"
     opt = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     steps_per_epoch = math.ceil(args.samples_per_epoch / args.batch_size)
@@ -322,7 +333,7 @@ def main():
     for epoch in range(1, args.epochs + 1):
         model.train(); t0 = time.time(); losses = []
         # each epoch trains on a fresh random sample of training windows
-        picks = np.random.choice(split["train"], args.samples_per_epoch, replace=False)
+        picks = np.random.choice(split["train"], min(args.samples_per_epoch, len(split["train"])), replace=False)
         for k in range(0, len(picks), args.batch_size):
             idx = torch.as_tensor(picks[k:k + args.batch_size], device=device)
             _, y, m = batch(data, idx)
@@ -349,7 +360,7 @@ def main():
 
     model.load_state_dict(torch.load(ckpt, map_location=device))
     test = evaluate(model, data, split["test"], device) if len(split["test"]) and not args.no_test else None
-    out = {"model": name, "features": args.features, "test_2025_2026": test, "best_val_mae": best,
+    out = {"model": name, "features": args.features, TEST_KEY: test, "best_val_mae": best,
            "history": history, "args": vars(args)}
     if FOLD:    # every held-out window (per-epoch validation may use only every n-th)
         out["heldout"] = evaluate(model, data, split["val"], device)
