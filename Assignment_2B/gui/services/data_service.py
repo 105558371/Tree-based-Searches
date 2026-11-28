@@ -110,9 +110,15 @@ class ReplayData:
         return i
 
     def causal(self, start, stop):
+        # Gaps keep the research filling the models were trained and scored with (interpolation for up to
+        # 1 hour, the weekday/slot profile for longer gaps), so the GUI reproduces the evaluated models.
+        # Only a gap still open at the cutoff is refilled from the profile: its interpolation used the
+        # first observation after the cutoff, i.e. the future.
         idx = self.times[start:stop]
         slots = idx.day_of_week * 96 + idx.hour * 4 + idx.minute // 15
-        return np.where(self.mask[start:stop], self.flow[start:stop], self.profile[slots])
+        missing = ~self.mask[start:stop]
+        open_at_cutoff = np.flip(np.logical_and.accumulate(np.flip(missing, 0), 0), 0)
+        return np.where(open_at_cutoff, self.profile[slots], self.flow[start:stop])
 
 
 @lru_cache(maxsize=1)

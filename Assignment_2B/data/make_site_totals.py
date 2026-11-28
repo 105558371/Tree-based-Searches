@@ -38,8 +38,9 @@ def site_totals(d):
 
 if __name__ == "__main__":
     filtered_dir, coords_xls, out_path = sys.argv[1:4]
-    coords = (pd.read_excel(coords_xls, "Data", header=1)
-                .groupby("SCATS Number")[["NB_LATITUDE", "NB_LONGITUDE"]].mean())
+    coords = (pd.read_excel(coords_xls, "Data", header=1)[["SCATS Number", "NB_LATITUDE", "NB_LONGITUDE"]]
+                .replace(0, np.nan)      # a (0, 0) row moved site 4266 into the Indian Ocean
+                .groupby("SCATS Number").mean())
     parts = [site_totals(load(f)) for f in sorted(glob.glob(f"{filtered_dir}/*.csv.gz"))]
     out = pd.concat(parts)
     # the same day can appear in two archives (e.g. 2016-09-25); keep the first

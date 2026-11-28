@@ -1,4 +1,4 @@
-# Experiment log: traffic flow prediction with STAEformer (22–25 Nov 2026)
+# Experiment log: traffic flow prediction with STAEformer (22–26 Nov 2026)
 
 Everything we tried to get the best flow predictor for the 40 Boroondara SCATS sites, in the order we did it:
 what we tried, what we found, and whether we kept it. How to run things is in `README.md`; this file is the story.
@@ -10,12 +10,14 @@ what we tried, what we found, and whether we kept it. How to run things is in `R
 | **STAEformer + best features, 3 seeds averaged** | **23.49** | 22.50 / 23.27 / 23.82 / 24.38 | 38.37 | 8.86% |
 | same, sensor faults left out of the scoring | 23.36 | | | |
 | STAEformer + best features, 5-fold CV, every held-out prediction 2014–2026 | 23.99 (23.61 on 2025–26) | 22.77 / 23.70 / 24.41 / 25.08 | 40.88 | 9.50% |
+| LSTM + best features (teammate, 24k parameters) | 24.46 | 23.34 / 24.14 / 24.81 / 25.54 | 40.13 | 9.31% |
 | LightGBM, 37 tabular features | 24.83 | 23.61 / 24.56 / 25.26 / 25.91 | 41.55 | 9.21% |
 | STAEformer, original (flow + time of day) | 28.30 | 25.33 / 27.36 / 29.13 / 31.40 | 45.76 | 10.61% |
 | Last value (no model) | 58.74 | | | |
 
 Best recipe: STAEformer with `--features ext+lag+wk4+diff+roll+cyc+event`, 80 epochs, cosine learning rate.
-That is 17% lower error than the original STAEformer (22% at 60 min), and the gain is the features, not the model.
+That is 17% lower error than the original STAEformer (22% at 60 min), and the gain is the features, not the model:
+the same features take a small LSTM from 34.42 to 24.46 (section 17).
 
 ## Setup (same for every experiment)
 
@@ -35,12 +37,12 @@ That is 17% lower error than the original STAEformer (22% at 60 min), and the ga
 
 | Problem | Effect | Status |
 |---|---|---|
-| **Site 4266 is placed in the Indian Ocean** (-28.37, 108.78) in `core/sites_aligned.json` and in the dataset. One of its rows in the 2006 file looks like (0, 0), which drags the average position. The official position is (-37.8237, 145.0448), Burwood/Auburn (`research/external/site_locations.csv`). | The distance graph is broken. The ~1,000 km outlier stretches the Gaussian kernel (width 765 km instead of 1.9 km), so the other 39 sites are all linked to each other with weight exactly 1.000 and 4266 is linked to nothing. With the right position only 33% of site pairs are linked, as intended. | **Open.** `prepare_data.py` still reads the wrong position. |
-| ↳ who it affects | STGCN depends on the graph entirely, so its graph convolution just averaged all sites; Graph WaveNet partly recovers through its learned graph; the GCN in `core/tune.py` has the same problem; the tree models' "nearby-site deviation" feature is really an area-wide average. AGCRN, MTGNN, STID and STAEformer don't use the graph, so their results stand. | STGCN and Graph WaveNet should be retrained after the fix. |
-| ↳ `road_graph.py` failing | Its OpenStreetMap download box ran from Western Australia to Melbourne because of 4266, which is the likely reason it failed (not "overloaded servers"). | Open, same fix. |
+| **Site 4266 was placed in the Indian Ocean** (-28.37, 108.78) in `core/sites_aligned.json` and in the dataset. One of its rows in the 2006 file looks like (0, 0), which drags the average position. The official position is (-37.8237, 145.0448), Burwood/Auburn (`research/external/site_locations.csv`). | The distance graph was broken. The ~1,000 km outlier stretched the Gaussian kernel (width 765 km instead of 1.9 km), so the other 39 sites were all linked to each other with weight 1.0 and 4266 was linked to nothing. | **Fixed 25 Nov:** `core/coord_overrides.json` holds the official position, `core/coords_mapping.py` regenerated `sites_aligned.json` (only 4266 changed), `prepare_data.py` now reads positions from it (and refuses positions outside Boroondara), and `data/make_site_totals.py` ignores (0, 0) rows. In the rebuilt dataset only the positions and the graph changed: 33% of site pairs are linked (was 95%), about 13 neighbours per site (was 37), 4266 has 21 (was 0). |
+| ↳ who it affected | STGCN depends on the graph entirely, so its graph convolution just averaged all sites; Graph WaveNet partly recovers through its learned graph; the GCN in `core/tune.py` has the same problem; the tree models' "nearby-site deviation" feature is really an area-wide average. AGCRN, MTGNN, STID and STAEformer don't use the graph or the positions. | STAEformer retrained on the rebuilt dataset (section 16). STGCN, Graph WaveNet, the core GCN and the tree models were trained before the fix and not retrained. |
+| ↳ `road_graph.py` failing | Its OpenStreetMap download box ran from Western Australia to Melbourne because of 4266, which is the likely reason it failed (not "overloaded servers"). | Can be rerun now. |
 | Gap filling: `interpolate(limit=4)` also fills the first 4 steps of longer gaps (a 10-step gap gets 4 interpolated values), unlike the docstring and `docs/insights.md`. | Small: the loss and metrics ignore filled values. | Open. |
 | `requirements.txt` is UTF-16 (from PowerShell `pip freeze >`) and misses `holidays`, so `prepare_data.py` fails on a fresh install. | Setup only. | Open. |
-| `outputs/logs/best_params.json` (lr 0.01 for LSTM/GRU/GNN) comes from `core/tune.py`'s smoke test (about 1 s per run), and `tune.py` uses a different split, scaling, loss and horizon from `research/train.py`. | Those settings and LSTM/GRU numbers aren't comparable with the research table. | Open. |
+| `outputs/logs/best_params.json` (lr 0.01 for LSTM/GRU/GNN) comes from `core/tune.py`'s smoke test (about 1 s per run), and `tune.py` uses a different split, scaling, loss and horizon from `research/train.py`. | Those settings and `core/tune.py`'s LSTM/GRU numbers aren't comparable with the research table (the LSTM/GRU in sections 1 and 17 are trained with `train.py`, so they are). | Open. |
 | Travel time: `core/travel_time.py` uses the flow at the **end** site B, while `README.md` and `docs/insights.md` say the **start** site. | One of them is wrong; check against the spec. | Open. |
 
 ## 1. Which model? (6 models, same data and split)
@@ -55,9 +57,9 @@ Graph WaveNet, STGCN, AGCRN, MTGNN, STID and STAEformer, 30 epochs, input = flow
 | STGCN | GNN | 29.79* | 160k | 29 min |
 | MTGNN | GNN | 29.86 | 163k | 15 min |
 | STID | MLP | 31.05 | 61k | 2 min |
-| LSTM / GRU (teammate's baselines, original pipeline, on `main`) | RNN | 34.42 / 34.47 | | |
+| LSTM / GRU (teammate's baselines, same features and recipe; with the best features see section 17) | RNN | 34.42 / 34.47 | | |
 
-\* trained on the broken distance graph (section 0), so these two may be underrated.
+\* trained on the broken distance graph (section 0, fixed since but not retrained), so these two may be underrated.
 
 **Kept:** STAEformer, which was best at every horizon. All later work is on STAEformer only, so the other models
 never got the better features or training recipe; part of STAEformer's final lead over them comes from that.
@@ -322,8 +324,9 @@ early stopping on 2024, MAE loss.
 
 - **The algorithm matters little:** all three are within 0.3 of each other with the same features.
 - **They beat every graph model and the original STAEformer by about 3.5 MAE,** but those models never got
-  these features. STAEformer with our features is still about 1.3 better than the best tree: a tree predicts one
-  site at a time, while STAEformer looks at all 40 sites and the whole 3 h input together.
+  these features. STAEformer with our features is still about 1.3 better than the best tree. Part of that is the
+  sequence: an LSTM that also predicts one site at a time, but reads the whole 3 h input of every channel, gets
+  24.46 (section 17). The rest comes from STAEformer looking across all 40 sites.
 - **Same signals as STAEformer:** all three rank seasonal naive, the 4-week mean, same slot last week and yesterday
   highest by gain (XGBoost's top 5 also has the last value and public holiday). LightGBM's default ranking (by
   split count) favours continuous inputs like temperature and is misleading.
@@ -331,8 +334,8 @@ early stopping on 2024, MAE loss.
   stopped after 2 h because it competed for the CPU with STAEformer runs. XGBoost scored 25.00 capped at 5,000
   trees and 24.99 with 8,703. CatBoost was gaining only 0.01 per 1,000 trees by the end. CatBoost's GPU version
   doesn't support the MAE loss properly, so it ran on the CPU.
-- **Caveat:** the "nearby-site deviation" feature uses the distance graph, which is broken (section 0), so it is
-  really an equal-weight average over the other sites.
+- **Caveat:** the "nearby-site deviation" feature uses the distance graph, which was broken when these were
+  trained (section 0), so it was really an equal-weight average over the other sites.
 - The fitted model files (118 / 317 / 67 MB) are too big for GitHub; `gbdt.py` rebuilds them.
 
 ## 14. tsfresh features (`tsfresh_select.py`, `tsfresh_features.py`)
@@ -375,15 +378,49 @@ Passing a statistical relevance test isn't enough: a feature has to improve the 
   v1.0" spec says, while Boroondara's roads range from 50 to 70–80 km/h. Real limits (OpenStreetMap `maxspeed` or
   VicRoads speed zones) could be an optional extension, keeping 60 km/h as the default.
 
+## 16. Retraining STAEformer after the 4266 fix (25 Nov)
+
+The rebuilt dataset is byte-identical to the old one in everything STAEformer reads (traffic, gaps, times and
+every calendar and weather channel); only the positions and the distance graph changed, and STAEformer uses
+neither. Retraining seed 0 of the final recipe reproduced the original run exactly: every epoch's train and
+validation MAE matched, the saved weights are bit-identical, and the test MAE is the same 23.6335. The other
+retrains were stopped as unnecessary, so every STAEformer result and weight file in this log stands unchanged
+(the 3-seed ensemble still scores 23.49).
+
+## 17. LSTM and GRU with the best features (teammate, 26 Nov)
+
+A teammate added LSTM and GRU to `train.py` (`rnn_models.py`: one small recurrent network shared by all sites,
+which predicts one site at a time) and trained them with the same data, split and metrics on a Mac (MPS):
+
+| Model | Features, recipe | Val 2024 | Test | Params | Train time |
+|---|---|---|---|---|---|
+| LSTM | base (flow + time of day), 30 epochs | 34.42 | 34.42 | | |
+| GRU | base, 30 epochs | 34.51 | 34.47 | | |
+| LSTM | ext, 30 epochs (early stop at 22) | 32.27 | 32.33 | 19k | 4 min |
+| GRU | ext, 30 epochs | 31.67 | 31.73 | 14k | 8 min |
+| **LSTM** | **best features, 80 epochs, cosine, seed 0** | 24.62 | **24.46** | 24k | 16 min |
+| GRU | best features, same recipe | 24.77 | 24.57 | 18k | 24 min |
+| STAEformer, for comparison | best features, same recipe, seed 0 | 23.68 | 23.63 | 1.25M | 19 min (5090) |
+
+- **The features close most of the gap between models.** On the base features STAEformer beat the LSTM by
+  6.1 MAE (28.30 vs 34.42); with the best features and the same recipe the gap is 0.8 (23.63 vs 24.46), with
+  50× fewer parameters. The features cut the LSTM's error by 29%.
+- **The LSTM beats all three tree models** (LightGBM 24.83) although it also sees one site at a time, so reading
+  the whole 12-step input helps more than the trees' summary rows. The remaining 0.8 to STAEformer comes from its
+  attention across the 40 sites and its larger model.
+- LSTM per horizon: 23.34 / 24.14 / 24.81 / 25.54, RMSE 40.13, MAPE 9.31%. `lstm_repro` (base features rerun
+  on the current code) gives the same 34.42. One seed each, so differences under about 0.15 are noise.
+
 ## What we learned
 
-1. **Features beat models.** Swapping models changed the MAE by about 3; good features took STAEformer from
-   28.30 to 23.49. Most of the gain came from "what happened at this time last week / yesterday / last 4 weeks".
+1. **Features beat models.** Swapping models changed the MAE by about 3 (6 for the LSTM); good features took
+   STAEformer from 28.30 to 23.49 and a 24k-parameter LSTM from 34.42 to 24.46, shrinking the gap between them
+   from 6.1 to 0.8. Most of the gain came from "what happened at this time last week / yesterday / last 4 weeks".
 2. **After that, the remaining error is mostly random.** Counting noise is about 80% of what's left, which is
    why more data (detectors, neighbours), LLM-proposed features, tsfresh, cleaning, tuning and stacking all failed
    to help. A "relevant-looking" feature has to be tested in the full model.
-3. **Tree models are a strong, fast baseline** (XGBoost: 24.99 in 2 minutes) but can't use the other 40 sites
-   the way an attention model can.
+3. **Small models are strong, fast baselines once they have the features** (LSTM 24.46 in 16 minutes, XGBoost
+   24.99 in 2 minutes). STAEformer's attention across the 40 sites adds the last 0.8–1.3.
 4. **The model is stable over 13 years** (23.0–24.0 MAE most years, COVID included), but each site's daily
    pattern shifts slowly, so retraining on recent data matters.
 5. **Test discipline:** every decision was made on the 2024 validation set or held-out folds; the 2025–26 test
@@ -391,8 +428,8 @@ Passing a statistical relevance test isn't enough: a feature has to improve the 
 
 ## Still open
 
-1. Fix the site 4266 position in `prepare_data.py`, then retrain STGCN and Graph WaveNet (and the GCN in
-   `core/tune.py`), and rerun `road_graph.py`.
+1. Site 4266 is fixed (section 0); STGCN and Graph WaveNet (and the GCN in `core/tune.py`) still need
+   retraining on the corrected graph, and `road_graph.py` can be rerun.
 2. Decide whether travel time uses the start or the end site's flow (code and docs disagree).
 3. `requirements.txt`: convert to UTF-8 and add `holidays`.
 4. Re-run `core/tune.py` properly (the saved parameters are from a smoke test).

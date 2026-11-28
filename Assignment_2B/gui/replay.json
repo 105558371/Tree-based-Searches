@@ -1,6 +1,6 @@
 {
   "dataset": "research_2014_2026",
-  "model": "lstm",
+  "model": "staeformer_ext-lag-wk4-diff-roll-cyc-event_final_ens3",
   "time": "08:00",
   "presets": {
     "Off-peak 03:00": "03:00",

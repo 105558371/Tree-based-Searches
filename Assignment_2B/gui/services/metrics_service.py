@@ -13,8 +13,13 @@ RECIPE = "ext+lag+wk4+diff+roll+cyc+event"
 FINAL = "staeformer_" + RECIPE.replace("+", "-") + "_final_"
 ENSEMBLE = FINAL + "ens3"
 MEMBERS = tuple(FINAL + f"s{i}" for i in range(3))
-BASE = ("lstm", "gru", "gwn", "staeformer", "stgcn", "agcrn", "mtgnn", "stid")
-LABELS = {"gwn": "Graph WaveNet", "staeformer": "STAEformer", ENSEMBLE: "STAEformer ensemble (3 seeds)"}
+LSTM_BEST, GRU_BEST = ("lstm_" + RECIPE.replace("+", "-") + "_final_s0", "gru_" + RECIPE.replace("+", "-") + "_final_s0")
+RECIPE_RUNS = (LSTM_BEST, GRU_BEST, *MEMBERS)    # runs that read the full feature recipe (4 weeks of history)
+MAIN = (LSTM_BEST, GRU_BEST, ENSEMBLE)           # the three assignment models: LSTM, GRU and STAEformer
+BASE = ("lstm", "gru", "gwn", "staeformer", "stgcn", "agcrn", "mtgnn", "stid")   # flow + time of day only
+LABELS = {LSTM_BEST: "LSTM", GRU_BEST: "GRU", ENSEMBLE: "STAEformer (3-seed ensemble)",
+          "lstm": "LSTM (flow + time only)", "gru": "GRU (flow + time only)", "gwn": "Graph WaveNet",
+          "staeformer": "STAEformer (flow + time only)"}
 
 
 def label(run):
@@ -39,7 +44,7 @@ def scores(docs, runs, metric):
     rows = []
     for run in runs:
         doc = docs[run]
-        features = doc.get("features", RECIPE if run == ENSEMBLE else "base")
+        features = doc.get("features", RECIPE if run in (ENSEMBLE, *RECIPE_RUNS) else "base")
         if isinstance(features, list):
             features = f"{len(features)} tabular features"
         for h in HORIZONS:

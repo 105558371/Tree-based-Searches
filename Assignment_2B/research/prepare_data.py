@@ -19,6 +19,7 @@ from external_features import build_features
 
 ROOT = pathlib.Path(__file__).resolve().parent
 SRC = ROOT.parent / "data" / "site_totals_15min_2014_2026.csv.gz"
+SITES = ROOT.parent / "core" / "sites_aligned.json"   # corrected positions (core/coords_mapping.py)
 OUT = ROOT / "cache" / "traffic.npz"
 
 TRAIN_END = "2023-12-31 23:45"   # train 2014-2023, validate 2024, test 2025-2026
@@ -32,7 +33,11 @@ def load_wide():
     long["time"] = long.Date + pd.to_timedelta(long.slot.str[1:].astype(int) * 15, unit="min")
     wide = long.pivot_table(index="time", columns="SCATS Number", values="flow", aggfunc="first")
     full = pd.date_range(wide.index.min(), wide.index.max(), freq="15min")
-    coords = df.groupby("SCATS Number")[["NB_LATITUDE", "NB_LONGITUDE"]].first()
+    # positions from core/sites_aligned.json, not the CSV: the CSV has site 4266 at (-28.37, 108.78),
+    # which broke the distance graph (kernel width 765 km instead of 1.9 km)
+    coords = pd.read_json(SITES).set_index("site")[["lat", "lon"]]
+    assert coords.lat.between(-37.9, -37.7).all() and coords.lon.between(144.9, 145.2).all(), \
+        "a site position is outside Boroondara: check core/coord_overrides.json and rerun core/coords_mapping.py"
     return wide.reindex(full), coords.loc[wide.columns]
 
 
@@ -62,7 +67,7 @@ def main():
     wide, coords = load_wide()
     mask = wide.notna().to_numpy()
     flow = fill_gaps(wide).to_numpy(np.float32)
-    lat, lon = coords.NB_LATITUDE.to_numpy(), coords.NB_LONGITUDE.to_numpy()
+    lat, lon = coords.lat.to_numpy(), coords.lon.to_numpy()
     OUT.parent.mkdir(exist_ok=True)
     ext = {f"ext_{k}": v for k, v in build_features(wide.index).items()}
     np.savez_compressed(OUT, flow=flow, mask=mask, times=wide.index.to_numpy(),

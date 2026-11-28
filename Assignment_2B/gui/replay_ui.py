@@ -174,7 +174,7 @@ def forecast_page(cfg, dataset, sites, days):
                lambda: models.forecast(dataset, model, when, cfg), button_area=st)
     if f is None:
         return
-    if model in (*models.MEMBERS, models.ENSEMBLE):
+    if model in (*models.RECIPE_RUNS, models.ENSEMBLE):
         st.caption("This retrospective recipe includes archived weather and recorded AFL attendance.")
     if h not in f.horizons:
         st.warning("Selected horizon unavailable for this model.")
@@ -200,8 +200,9 @@ def evaluation_page(cfg, dataset, sites, days):
         return
     metric = st.sidebar.selectbox("Metric", ["MAE", "RMSE", "MAPE"])
     h = st.sidebar.selectbox("Evaluation horizon (minutes)", ds.HORIZONS, index=ds.HORIZONS.index(cfg["horizon"]))
-    defaults = [r for r in ("lstm", "gru", "gwn", metrics.ENSEMBLE) if r in docs]
-    runs = list(docs) if st.sidebar.checkbox("Advanced experiments") else defaults
+    # selected by default: the three assignment models, plus LSTM/GRU on flow + time only (the effect of the features)
+    defaults = [r for r in (*metrics.MAIN, "lstm", "gru") if r in docs]
+    runs = list(docs) if st.sidebar.checkbox("Advanced experiments") else defaults + [r for r in ("gwn",) if r in docs]
     chosen = st.sidebar.multiselect("Compare recorded models", runs, default=defaults, format_func=metrics.label)
     if not chosen:
         st.info("Choose a recorded model.")

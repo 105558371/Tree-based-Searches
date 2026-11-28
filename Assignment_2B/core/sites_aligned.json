@@ -187,9 +187,9 @@
   },
   {
     "site":4266,
-    "lat":-28.3674725,
-    "lon":108.783885,
-    "out_of_bounds":true
+    "lat":-37.823734,
+    "lon":145.044802,
+    "out_of_bounds":false
   },
   {
     "site":4270,

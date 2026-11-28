@@ -26,7 +26,7 @@ def graph(sites):
 def controlled(run, when):
     origin = pd.Timestamp(when)
     values = {3: (0, 0, 0, 0), 8: (0, 375, 0, 0), 17: (0, 0, 375, 375)}[origin.hour]
-    flows = np.array(values)[None, :] + np.arange(4)[:, None] * 100 + (10 if run == "gru" else 0)
+    flows = np.array(values)[None, :] + np.arange(4)[:, None] * 100 + (10 if run in ("gru", metrics.GRU_BEST) else 0)
     actual = flows.astype(float) + 1
     actual[1, 0] = np.nan
     history = pd.DataFrame(np.zeros((12, 4)), columns=IDS,
@@ -104,7 +104,7 @@ def ui(monkeypatch, sites, graph, tmp_path):
     def availability(dataset, model, cfg):
         if dataset != ds.RESEARCH:
             return "October 2006 checkpoints unavailable."
-        return "" if model in ("lstm", "gru") else "Checkpoint unavailable for this model."
+        return "" if model in ("lstm", "gru", metrics.LSTM_BEST, metrics.GRU_BEST) else "Checkpoint unavailable for this model."
     monkeypatch.setattr(models, "availability", availability)
     def predict(dataset, model, when, cfg):
         assert dataset == ds.RESEARCH
@@ -113,7 +113,7 @@ def ui(monkeypatch, sites, graph, tmp_path):
     monkeypatch.setattr(models, "forecast", predict)
     report = {"model": "LSTM", "test_2025_2026": {f"{h}min": {"MAE": h+1., "RMSE": h+2., "MAPE": h+3.}
                                                    for h in ds.HORIZONS}, "history": []}
-    for run in ("lstm", "gru", "gwn"):
+    for run in ("lstm", "gru", "gwn", metrics.LSTM_BEST, metrics.GRU_BEST):
         (tmp_path / f"{run}_metrics.json").write_text(json.dumps(report))
     read_records = metrics.records
     monkeypatch.setattr(metrics, "records", lambda dataset: read_records(dataset, tmp_path))

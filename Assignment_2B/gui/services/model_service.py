@@ -9,12 +9,12 @@ import pandas as pd
 
 from .data_service import (RESEARCH, STEP, HORIZONS, ROOT, Unavailable, artifact, catalog,
                            config, load_cache)
-from .metrics_service import BASE, ENSEMBLE, LOGS, MEMBERS, RECIPE, WEIGHTS
+from .metrics_service import BASE, ENSEMBLE, LOGS, MAIN, MEMBERS, RECIPE, RECIPE_RUNS, WEIGHTS
 
 
 def model_choices(dataset, advanced=False):
     if dataset == RESEARCH:
-        return (*BASE, ENSEMBLE, *MEMBERS) if advanced else BASE[:3]
+        return (*MAIN, *BASE, *MEMBERS) if advanced else MAIN
     return ("lstm", "gru", "cnn")
 
 
@@ -23,7 +23,7 @@ def horizons(dataset, run, cfg):
 
 
 def manifest(run):
-    if run not in (*BASE, *MEMBERS, ENSEMBLE):
+    if run not in (*BASE, *RECIPE_RUNS, ENSEMBLE):
         raise Unavailable("No verified inference recipe for this model.")
     path = LOGS / f"{run}_metrics.json"
     if not path.is_file():
@@ -48,8 +48,8 @@ def availability(dataset, run, cfg):
         for member in members(run):
             doc = manifest(member)
             args = doc.get("args", {})
-            kind = "staeformer" if member in MEMBERS else member
-            features = RECIPE if member in MEMBERS else "base"
+            kind = "staeformer" if member in MEMBERS else member.split("_")[0]
+            features = RECIPE if member in RECIPE_RUNS else "base"
             if (args.get("model", kind) != kind or args.get("features", "base") != features
                     or doc.get("features", "base") != features or args.get("clean") or args.get("fold")
                     or type(args.get("in_steps", 12)) is not int or args.get("in_steps", 12) < 1
@@ -57,7 +57,7 @@ def availability(dataset, run, cfg):
                 raise Unavailable(f"Unsupported checkpoint recipe: {member}")
             if not (WEIGHTS / f"{member}.pt").is_file():
                 raise Unavailable(f"Missing checkpoint: {member}.pt")
-            if member in MEMBERS and not (ROOT / "research/external/mcg_events.csv").is_file():
+            if member in RECIPE_RUNS and not (ROOT / "research/external/mcg_events.csv").is_file():
                 raise Unavailable("Missing local mcg_events.csv.")
     except (OSError, ValueError) as exc:
         return str(exc)
@@ -114,14 +114,15 @@ def network(run, weight_stamp, cache_path, cache_stamp, ids, steps, channels):
     data = load_cache(cache_path, cache_stamp, ids)
     state = torch.load(WEIGHTS / f"{run}.pt", map_location="cpu", weights_only=True)
     n = len(ids)
-    if run in ("lstm", "gru"):
+    if run.split("_")[0] in ("lstm", "gru"):
         hidden = state["fc.weight"].shape[1]
-        net = rnn_models.RNNForecaster(run, in_dim=channels, hidden=hidden)
+        net = rnn_models.RNNForecaster(run.split("_")[0], in_dim=channels, hidden=hidden)
     elif run == "gwn":
-        adj = torch.as_tensor(data.adj)
-        supports = [graph_wavenet.transition(a) for a in (adj, adj.T)]
-        if not torch.allclose(torch.stack(supports), state["fixed"], atol=1e-5):
-            raise Unavailable("Graph WaveNet site support differs from its checkpoint.")
+        # use the graph stored in the checkpoint: it was trained before the site-4266 position fix,
+        # so the current cache's distance graph is no longer the one it learned with
+        supports = list(state["fixed"])
+        if len(supports) != 2 or supports[0].shape != (n, n):
+            raise Unavailable("Graph WaveNet checkpoint has an unexpected site support.")
         net = graph_wavenet.GraphWaveNet(n, supports, in_dim=channels)
     elif run == "stgcn":
         net = gnn_models.STGCN(n, torch.as_tensor(data.adj), in_dim=channels, in_steps=steps)
@@ -188,7 +189,7 @@ def forecast(dataset, run, origin, cfg=None):
     data = load_cache(*key)
     outputs = []
     for member in members(run):
-        advanced = member in MEMBERS
+        advanced = member in RECIPE_RUNS
         steps = int(manifest(member).get("args", {}).get("in_steps", 12))
         i = data.position(origin, steps + (4 * 672 if advanced else 0))
         if not data.mask[i-steps:i].any():
