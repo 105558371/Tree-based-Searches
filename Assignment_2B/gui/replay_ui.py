@@ -131,7 +131,9 @@ def road_page(cfg, dataset, sites, days, build_deck):
         st.write(" → ".join(map(str, row["site_ids"])))
         st.dataframe(pd.DataFrame(row["edge_details"]), hide_index=True)
         st.write(f"Total {row['travel_time_seconds']:.2f} s")
-    st.caption("Each directed link uses its destination site's departure-slot flow ×4 to estimate hourly volume. "
+    st.caption(("Each directed link uses its destination site's predicted departure-slot flow per approach, ×4 for veh/h. "
+                if cfg.get("flow_per_approach", True) else
+                "Each directed link uses its destination site's predicted departure-slot flow ×4 for veh/h. ") +
                "Travel times use one static snapshot and include the core intersection delay.")
 
 
