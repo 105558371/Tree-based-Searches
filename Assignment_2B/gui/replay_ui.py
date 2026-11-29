@@ -12,13 +12,13 @@ from services import data_service as ds, metrics_service as metrics, model_servi
 PAGES = ("Route Guidance", "Traffic Forecast", "Model Evaluation")
 TIMES = [f"{h:02}:{m:02}" for h in range(24) for m in range(0, 60, 15)]
 UNITS = "vehicles/15 min/site"
-DATASET_LABELS = {"assignment_2006": "October 2006 (assignment data)",
-                  "research_2014_2026": "2014–2026 (VicRoads, extended data)"}
+DATASET_LABELS = {"merged": "October 2006 + 2014–2026 (one dataset)",
+                  "assignment_2006": "October 2006 only", "research_2014_2026": "2014–2026 only"}
 EXPECTED_ERRORS = (ValueError, KeyError, OSError, ImportError)
 
 
 def time_controls(days, dataset, cfg):
-    eligible = [d for d in days if pd.Timestamp(d) >= ds.SPLITS[dataset][1]]   # held-out test days only
+    eligible = ds.held_out(dataset, days)       # held-out test days only
     if not eligible:
         raise ds.Unavailable("No held-out dates available.")
     preferred = pd.Timestamp(cfg.get(f"date_{dataset}", eligible[0])).date()
@@ -282,7 +282,7 @@ def forecast_page(cfg, dataset, sites, days):
 def evaluation_page(cfg, dataset, sites, days):
     st.subheader("Recorded evaluation results")
     docs = metrics.records(dataset)
-    if not docs:
+    if not docs and dataset != ds.MERGED:     # the merged dataset chooses its test period first (below)
         st.info("No verified evaluation for this dataset. Supply October 2006 model and evaluation provenance.")
         legacy = ds.GUI / "results/metrics.csv"
         if dataset == ds.ASSIGNMENT and legacy.is_file():
@@ -293,22 +293,35 @@ def evaluation_page(cfg, dataset, sites, days):
         return
     metric = st.sidebar.selectbox("Metric", ["MAE", "RMSE", "MAPE"])
     h = st.sidebar.selectbox("Evaluation horizon (minutes)", ds.HORIZONS, index=ds.HORIZONS.index(cfg["horizon"]))
+    key = ds.TEST_KEYS[dataset]
+    if dataset == ds.MERGED:
+        # the merged models on either test period, next to the same models trained on that period's data only
+        key = st.sidebar.radio("Test period", list(metrics.TEST_PERIODS), format_func=metrics.TEST_PERIODS.get)
+        docs = metrics.records(dataset, key=key)
+        alone = {"test_oct2006": metrics.MAIN_2006, "test_2025_2026": metrics.MAIN}.get(key, ())
+        defaults = [r for r in (*metrics.MAIN_MERGED, *alone) if r in docs]
+        basic = defaults + [r for r in metrics.MERGED_SEEDS if r in docs]
     # selected by default: the three assignment models, plus LSTM/GRU on flow + time only (the effect of the features)
-    if dataset == ds.RESEARCH:
+    elif dataset == ds.RESEARCH:
         defaults = [r for r in (*metrics.MAIN, "lstm", "gru") if r in docs]
         basic = defaults + [r for r in ("gwn",) if r in docs]
     else:
         defaults = basic = [r for r in metrics.MAIN_2006 if r in docs]
+    if not docs:
+        st.info("No recorded test scores for this period yet.")
+        return
     runs = list(docs) if st.sidebar.checkbox("Advanced experiments") else basic
     chosen = st.sidebar.multiselect("Compare recorded models", runs, default=defaults, format_func=metrics.label)
     if not chosen:
         st.info("Choose a recorded model.")
         return
     unit = "%" if metric == "MAPE" else UNITS
-    held_out = [day for day in days if pd.Timestamp(day) >= ds.SPLITS[dataset][1]]
-    st.caption(f"Held-out {held_out[0]} – {held_out[-1]} · {metric} ({unit}) · Lower is better. "
+    held_out = ds.held_out(dataset, days)
+    period = metrics.TEST_PERIODS.get(key, f"{held_out[0]} – {held_out[-1]}") if dataset == ds.MERGED \
+        else f"{held_out[0]} – {held_out[-1]}"
+    st.caption(f"Test days: {period} · {metric} ({unit}) · Lower is better. "
                "Observed targets only. MAPE uses observed counts ≥10. Fold scores are excluded.")
-    table = metrics.scores(docs, chosen, metric, ds.TEST_KEYS[dataset])
+    table = metrics.scores(docs, chosen, metric, key)
     selected = table[table["Horizon (min)"] == h]
     st.dataframe(selected, hide_index=True)
     left, right = st.columns(2)
@@ -358,11 +371,14 @@ def render(build_deck):
     st.title(page)
     try:
         cfg = ds.config()
-        dataset = st.sidebar.selectbox("Dataset", list(ds.DATASETS), index=list(ds.DATASETS).index(cfg["dataset"]),
-                                       key="dataset", format_func=DATASET_LABELS.get)
+        dataset = cfg["dataset"]           # one dataset: October 2006 + 2014-2026 (config.json can name another)
         sites, days = ds.catalog(dataset)
-        st.sidebar.caption(f"{len(sites)} SCATS sites · {days[0]:%d %b %Y} – {days[-1]:%d %b %Y} · "
-                           f"models trained before {ds.SPLITS[dataset][0]:%d %b %Y}, tested from {ds.SPLITS[dataset][1]:%d %b %Y}")
+        if dataset == ds.MERGED:
+            st.sidebar.caption(f"{len(sites)} SCATS sites · {DATASET_LABELS[dataset]}: Oct 2006 and "
+                               f"Jan 2014 – {days[-1]:%b %Y} · tested on 26–31 Oct 2006 and Jan 2025 – {days[-1]:%b %Y}")
+        else:
+            st.sidebar.caption(f"{len(sites)} SCATS sites · {DATASET_LABELS[dataset]} · {days[0]:%d %b %Y} – "
+                               f"{days[-1]:%d %b %Y} · tested from {ds.SPLITS[dataset][1]:%d %b %Y}")
         if page == PAGES[0]:
             road_page(cfg, dataset, sites, days, build_deck)
         elif page == PAGES[1]:

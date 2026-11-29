@@ -59,22 +59,31 @@ def cyclical_features(times):
 
 
 def rolling_mean_std(x, window):
-    """Causal rolling mean and std of x [T, N] over the last `window` steps, current step included."""
-    x = x.astype(np.float64)
+    """Causal rolling mean and std of x [T, N] over the last `window` steps, current step included.
+    NaN values (no data, e.g. the years between the October 2006 and the 2014-2026 data) are left out;
+    a window with no values gives NaN."""
+    ok = np.isfinite(x)
+    x = np.where(ok, x, 0).astype(np.float64)
+    c0 = np.vstack([np.zeros((1, x.shape[1])), np.cumsum(ok, axis=0)])
     c1 = np.vstack([np.zeros((1, x.shape[1])), np.cumsum(x, axis=0)])
     c2 = np.vstack([np.zeros((1, x.shape[1])), np.cumsum(x ** 2, axis=0)])
-    hi = np.arange(1, len(x) + 1); lo = np.maximum(hi - window, 0); n = (hi - lo)[:, None]
-    mean = (c1[hi] - c1[lo]) / n
-    std = np.sqrt(np.maximum((c2[hi] - c2[lo]) / n - mean ** 2, 0))
+    hi = np.arange(1, len(x) + 1); lo = np.maximum(hi - window, 0)
+    n = c0[hi] - c0[lo]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.where(n > 0, (c1[hi] - c1[lo]) / n, np.nan)
+        std = np.sqrt(np.maximum((c2[hi] - c2[lo]) / n - mean ** 2, 0))
     return mean.astype(np.float32), std.astype(np.float32)
 
 
 def seasonal_mean(x, period, k):
-    """Row s = mean of x[s - period], ..., x[s - k*period] (e.g. same slot over the last k weeks)."""
-    out, cnt = np.zeros(x.shape, dtype=np.float64), np.zeros((len(x), 1))
+    """Row s = mean of x[s - period], ..., x[s - k*period] (e.g. same slot over the last k weeks).
+    NaN values are left out (mean of the weeks that have data); none at all gives NaN."""
+    out, cnt = np.zeros(x.shape, dtype=np.float64), np.zeros(x.shape)
+    ok = np.isfinite(x)
     for j in range(1, k + 1):
-        out[j * period:] += x[:-j * period]; cnt[j * period:] += 1
-    return (out / np.maximum(cnt, 1)).astype(np.float32)
+        out[j * period:] += np.where(ok, x, 0)[:-j * period]; cnt[j * period:] += ok[:-j * period]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(cnt > 0, out / np.maximum(cnt, 1), np.nan if (~ok).any() else 0).astype(np.float32)
 
 
 def shifted_diff(x, lag):

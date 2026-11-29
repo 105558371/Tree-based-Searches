@@ -5,7 +5,7 @@ from math import isfinite
 import numpy as np
 import pandas as pd
 
-from .data_service import ASSIGNMENT, HORIZONS, RESEARCH, ROOT, TEST_KEYS
+from .data_service import ASSIGNMENT, HORIZONS, MERGED, RESEARCH, ROOT, TEST_KEYS
 
 LOGS = ROOT / "outputs/logs/research"
 WEIGHTS = ROOT / "outputs/weights/research"
@@ -21,23 +21,37 @@ BASE = ("lstm", "gru", "gwn", "staeformer", "stgcn", "agcrn", "mtgnn", "stid")  
 OCT2006 = tuple(f"{m}_oct2006_s{i}" for i in range(3) for m in ("lstm", "gru", "staeformer"))
 ENS_2006 = tuple(f"{m}_oct2006_ens3" for m in ("lstm", "gru", "staeformer"))   # research/ensemble.py of the 3 seeds
 MAIN_2006 = ENS_2006
-LABELS = {LSTM_BEST: "LSTM", GRU_BEST: "GRU", ENSEMBLE: "STAEformer (3-seed ensemble)",
-          "lstm": "LSTM (flow + time only)", "gru": "GRU (flow + time only)", "gwn": "Graph WaveNet",
-          "staeformer": "STAEformer (flow + time only)"}
+# the main models: the same three trained on October 2006 and 2014-2026 together (train.py --dataset merged)
+MERGED_SEEDS = tuple(f"{m}_{RECIPE.replace('+', '-')}_merged_final_s{i}" for m in ("lstm", "gru", "staeformer")
+                     for i in range(3))
+ENS_MERGED = tuple(f"{m}_{RECIPE.replace('+', '-')}_merged_final_ens3" for m in ("lstm", "gru", "staeformer"))
+MAIN_MERGED = ENS_MERGED
+RECIPE_RUNS = RECIPE_RUNS + MERGED_SEEDS
+NAMES = {"lstm": "LSTM", "gru": "GRU", "staeformer": "STAEformer", "gwn": "Graph WaveNet"}
+LABELS = {LSTM_BEST: "LSTM · 2014–2026 only", GRU_BEST: "GRU · 2014–2026 only",
+          ENSEMBLE: "STAEformer · 2014–2026 only (3-seed ensemble)",
+          "lstm": "LSTM · 2014–2026 only (flow + time only)", "gru": "GRU · 2014–2026 only (flow + time only)",
+          "gwn": "Graph WaveNet · 2014–2026 only", "staeformer": "STAEformer · 2014–2026 only (flow + time only)"}
+TEST_PERIODS = {"test_merged": "Both test periods", "test_oct2006": "26–31 Oct 2006 (assignment data)",
+                "test_2025_2026": "Jan 2025 – Nov 2026"}
 
 
 def label(run):
+    kind = NAMES.get(run.split("_")[0], run.split("_")[0].upper())
+    if run in ENS_MERGED:
+        return f"{kind} (3-seed ensemble)"
+    if run in MERGED_SEEDS:
+        return f"{kind} · seed {run[-1]}"
     if run in OCT2006:
-        kind, _, seed = run.split("_")
-        return f"{LABELS.get(kind, kind.upper()).split(' (')[0]} · seed {seed[1:]}"
+        return f"{kind} · Oct 2006 only · seed {run[-1]}"
     if run in ENS_2006:
-        kind = run.split("_")[0]
-        return f"{LABELS.get(kind, kind.upper()).split(' (')[0]} (3-seed ensemble)"
+        return f"{kind} · Oct 2006 only (3-seed ensemble)"
     return LABELS.get(run, run.upper() if run in BASE else run)
 
 
-def records(dataset, folder=LOGS):
-    key = TEST_KEYS.get(dataset)
+def records(dataset, folder=LOGS, key=None):
+    """Run -> metrics document, for the runs that have test scores under `key` (default: the dataset's)."""
+    key = key or TEST_KEYS.get(dataset)
     result = {}
     for path in sorted(folder.glob("*_metrics.json")):
         run = path.name.removesuffix("_metrics.json")
@@ -53,7 +67,7 @@ def scores(docs, runs, metric, key=TEST_KEYS[RESEARCH]):
     rows = []
     for run in runs:
         doc = docs[run]
-        features = doc.get("features", RECIPE if run in (ENSEMBLE, *RECIPE_RUNS) else "base")
+        features = doc.get("features", RECIPE if run in (ENSEMBLE, *ENS_MERGED, *RECIPE_RUNS) else "base")
         if isinstance(features, list):
             features = f"{len(features)} tabular features"
         for h in HORIZONS:

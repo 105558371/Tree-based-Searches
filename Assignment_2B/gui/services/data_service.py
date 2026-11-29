@@ -9,17 +9,28 @@ import pandas as pd
 
 GUI = Path(__file__).resolve().parents[1]
 ROOT = GUI.parent
-ASSIGNMENT, RESEARCH = "assignment_2006", "research_2014_2026"
-DATASETS = {ASSIGNMENT: "site_totals_15min_oct2006.csv.gz",
-            RESEARCH: "site_totals_15min_2014_2026.csv.gz"}
+ASSIGNMENT, RESEARCH, MERGED = "assignment_2006", "research_2014_2026", "merged"
+DATASETS = {MERGED: ("site_totals_15min_oct2006.csv.gz", "site_totals_15min_2014_2026.csv.gz"),
+            ASSIGNMENT: ("site_totals_15min_oct2006.csv.gz",),
+            RESEARCH: ("site_totals_15min_2014_2026.csv.gz",)}
 SLOTS = [f"V{i:02}" for i in range(96)]
 STEP = pd.Timedelta(minutes=15)
 HORIZONS = (15, 30, 45, 60)
 # validation start (scaling and gap profiles use the time before it) and held-out test start, as in research/train.py
 SPLITS = {RESEARCH: (pd.Timestamp("2024-01-01"), pd.Timestamp("2025-01-01")),
           ASSIGNMENT: (pd.Timestamp("2006-10-22"), pd.Timestamp("2006-10-26"))}
-TEST_KEYS = {RESEARCH: "test_2025_2026", ASSIGNMENT: "test_oct2006"}   # key of the test scores in *_metrics.json
-TRAFFIC_KEYS = {RESEARCH: "traffic", ASSIGNMENT: "traffic_oct2006"}    # replay.json entry with the cache paths
+# the merged dataset keeps each period's own split (research/train.py PERIODS): period -> (validation, test start)
+PERIODS = (SPLITS[ASSIGNMENT], SPLITS[RESEARCH])     # 0 = October 2006, 1 = 2014-2026
+TEST_KEYS = {MERGED: "test_merged", RESEARCH: "test_2025_2026", ASSIGNMENT: "test_oct2006"}   # in *_metrics.json
+TRAFFIC_KEYS = {MERGED: "traffic_merged", RESEARCH: "traffic", ASSIGNMENT: "traffic_oct2006"}  # replay.json cache paths
+
+
+def held_out(dataset, days):
+    """The test days of a dataset (the only days the GUI replays)."""
+    if dataset == MERGED:
+        return [d for d in days if any(start <= pd.Timestamp(d) < end for start, end in
+                                       [(PERIODS[0][1], pd.Timestamp("2006-11-01")), (PERIODS[1][1], pd.Timestamp.max)])]
+    return [d for d in days if pd.Timestamp(d) >= SPLITS[dataset][1]]
 
 
 class Unavailable(ValueError):
@@ -59,11 +70,15 @@ def check_schema(columns):
         raise ValueError("Expected exactly V00 through V95 in chronological order.")
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def catalog(dataset):
-    path = ROOT / "data" / DATASETS[dataset]
-    check_schema(pd.read_csv(path, nrows=0).columns)
-    rows = pd.read_csv(path, usecols=["SCATS Number", "Date"], parse_dates=["Date"])
+    parts = []
+    for name in DATASETS[dataset]:
+        path = ROOT / "data" / name
+        check_schema(pd.read_csv(path, nrows=0).columns)
+        parts.append(pd.read_csv(path, usecols=["SCATS Number", "Date"], parse_dates=["Date"]))
+        validate_days(parts[-1])
+    rows = pd.concat(parts, ignore_index=True)
     validate_days(rows)
     ids = sorted(rows["SCATS Number"].unique())
     sites = pd.read_json(ROOT / "core/sites_aligned.json").set_index("site").loc[ids].reset_index()
@@ -84,7 +99,7 @@ def catalog(dataset):
 @lru_cache(maxsize=1)
 def approaches():
     """Approaches (detector groups) per site, as counted in the assignment's October 2006 data."""
-    rows = pd.read_csv(ROOT / "data" / DATASETS[ASSIGNMENT], usecols=["SCATS Number", "N_APPROACHES"])
+    rows = pd.read_csv(ROOT / "data" / DATASETS[ASSIGNMENT][0], usecols=["SCATS Number", "N_APPROACHES"])
     return rows.groupby("SCATS Number").N_APPROACHES.max().astype(int).to_dict()
 
 
@@ -113,28 +128,56 @@ class ReplayData:
     profile: np.ndarray
     external: dict
     held_out: pd.Timestamp = SPLITS[RESEARCH][1]
+    # merged dataset: period of each step (0 = October 2006, 1 = 2014-2026, -1 = no data); mean and std are then
+    # [period, site] and profile [period, slot, site], each from that period's training rows
+    period: np.ndarray = None
 
     def position(self, origin, history, steps=4):
         ts = pd.Timestamp(origin)
         i = self.times.get_indexer([ts])[0]
         if ts.tzinfo is not None or i < history or i + steps > len(self.times):
             raise ValueError("Time must be aligned, in coverage, with sufficient input and target intervals.")
-        if ts < self.held_out:
+        if self.period is None and ts < self.held_out:
             raise ValueError("Choose a date in the held-out test period.")
+        if self.period is not None:
+            p = self.period[i]
+            if p < 0 or ts < PERIODS[p][1] or self.period[i + steps - 1] != p:
+                raise ValueError("Choose a time in a held-out test period whose forecast targets are inside the data.")
         if not self.mask[i-history:i].any():
             raise Unavailable("No observed traffic in the input history.")
         return i
+
+    def scale(self, i):
+        """(mean, std) per site for the period of step i."""
+        if self.period is None:
+            return self.mean, self.std
+        return self.mean[self.period[i]], self.std[self.period[i]]
+
+    @property
+    def train_rows(self):
+        if self.period is None:
+            return self.times < SPLITS[RESEARCH][0]
+        starts = np.array([p[0].to_datetime64() for p in PERIODS])
+        return (self.period >= 0) & (self.times.to_numpy() < starts[np.maximum(self.period, 0)])
 
     def causal(self, start, stop):
         # Gaps keep the research filling the models were trained and scored with (interpolation for up to
         # 1 hour, the weekday/slot profile for longer gaps), so the GUI reproduces the evaluated models.
         # Only a gap still open at the cutoff is refilled from the profile: its interpolation used the
         # first observation after the cutoff, i.e. the future.
+        # Merged dataset: steps outside the data (the years between the periods) are NaN, i.e. no data.
         idx = self.times[start:stop]
         slots = idx.day_of_week * 96 + idx.hour * 4 + idx.minute // 15
         missing = ~self.mask[start:stop]
+        if self.period is not None:
+            per = self.period[start:stop]
+            missing = missing & (per >= 0)[:, None]
         open_at_cutoff = np.flip(np.logical_and.accumulate(np.flip(missing, 0), 0), 0)
-        return np.where(open_at_cutoff, self.profile[slots], self.flow[start:stop])
+        profile = self.profile[slots] if self.period is None else self.profile[np.maximum(per, 0), slots]
+        out = np.where(open_at_cutoff, profile, self.flow[start:stop])
+        if self.period is not None:
+            out[per < 0] = np.nan
+        return out
 
 
 @lru_cache(maxsize=2)
@@ -144,6 +187,9 @@ def load_cache(path, stamp, ids, dataset=RESEARCH):
         sites = tuple(cache["sites"].tolist())
         flow, mask, adj = cache["flow"], cache["mask"], cache["adj"]
         ext = {k: cache[k] for k in cache.files if k.startswith("ext_")}
+        period = cache["period"].astype(np.int64) if "period" in cache.files else None
+    if (dataset == MERGED) != (period is not None):
+        raise ValueError("The merged dataset needs the merged cache (prepare_data.py --dataset merged).")
     if (sites != tuple(sorted(set(ids))) or sites != ids or len(times) < 2
             or times[0] != times[0].floor("15min") or not ((times[1:] - times[:-1]) == STEP).all()
             or flow.shape != (len(times), len(ids)) or mask.shape != flow.shape or mask.dtype != bool
@@ -151,13 +197,22 @@ def load_cache(path, stamp, ids, dataset=RESEARCH):
             or not np.isfinite(flow).all() or (flow < 0).any()
             or any(v.shape != (len(times),) for v in ext.values())):
         raise ValueError("Incompatible traffic cache schema, site order, mask or timestamps.")
-    train = times < SPLITS[dataset][0]
-    if not train.any():
-        raise ValueError("Cache lacks training-period scaling data.")
-    training = flow[train]
-    mean, std = training.mean(0), np.maximum(training.std(0) + 1e-6, 1.0)
-    idx = times[train]
-    slots = idx.day_of_week * 96 + idx.hour * 4 + idx.minute // 15
-    observed = pd.DataFrame(np.where(mask[train], training, np.nan))
-    profile = observed.groupby(slots).mean().reindex(range(672)).fillna(0).to_numpy(np.float32)
-    return ReplayData(times, sites, flow, mask, adj, mean, std, profile, ext, SPLITS[dataset][1])
+    if period is None:
+        parts = [times < SPLITS[dataset][0]]
+    else:
+        parts = [(period == p) & (times < PERIODS[p][0]) for p in range(len(PERIODS))]
+    stats = []
+    for train in parts:
+        if not train.any():
+            raise ValueError("Cache lacks training-period scaling data.")
+        training = flow[train]
+        idx = times[train]
+        slots = idx.day_of_week * 96 + idx.hour * 4 + idx.minute // 15
+        observed = pd.DataFrame(np.where(mask[train], training, np.nan))
+        stats.append((training.mean(0), np.maximum(training.std(0) + 1e-6, 1.0),
+                      observed.groupby(slots).mean().reindex(range(672)).fillna(0).to_numpy(np.float32)))
+    if period is None:
+        mean, std, profile = stats[0]
+        return ReplayData(times, sites, flow, mask, adj, mean, std, profile, ext, SPLITS[dataset][1])
+    mean, std, profile = (np.stack(s) for s in zip(*stats))
+    return ReplayData(times, sites, flow, mask, adj, mean, std, profile, ext, PERIODS[0][1], period)

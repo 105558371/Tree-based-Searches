@@ -7,13 +7,15 @@ from functools import lru_cache
 import numpy as np
 import pandas as pd
 
-from .data_service import (ASSIGNMENT, RESEARCH, STEP, HORIZONS, ROOT, TRAFFIC_KEYS, Unavailable, artifact,
+from .data_service import (ASSIGNMENT, MERGED, RESEARCH, STEP, HORIZONS, ROOT, TRAFFIC_KEYS, Unavailable, artifact,
                            catalog, config, load_cache)
-from .metrics_service import (BASE, ENS_2006, ENSEMBLE, LOGS, MAIN, MAIN_2006, MEMBERS, OCT2006, RECIPE,
-                              RECIPE_RUNS, WEIGHTS)
+from .metrics_service import (BASE, ENS_2006, ENS_MERGED, ENSEMBLE, LOGS, MAIN, MAIN_2006, MAIN_MERGED, MEMBERS,
+                              MERGED_SEEDS, OCT2006, RECIPE, RECIPE_RUNS, WEIGHTS)
 
 
 def model_choices(dataset, advanced=False):
+    if dataset == MERGED:
+        return (*MAIN_MERGED, *MERGED_SEEDS) if advanced else MAIN_MERGED
     if dataset == RESEARCH:
         return (*MAIN, *BASE, *MEMBERS) if advanced else MAIN
     return (*MAIN_2006, *OCT2006) if advanced else MAIN_2006
@@ -24,7 +26,7 @@ def horizons(dataset, run, cfg):
 
 
 def manifest(run):
-    if run not in (*BASE, *RECIPE_RUNS, ENSEMBLE, *OCT2006, *ENS_2006):
+    if run not in (*BASE, *RECIPE_RUNS, ENSEMBLE, *OCT2006, *ENS_2006, *ENS_MERGED):
         raise Unavailable("No verified inference recipe for this model.")
     path = LOGS / f"{run}_metrics.json"
     if not path.is_file():
@@ -33,11 +35,12 @@ def manifest(run):
 
 
 def members(run):
-    if run in ENS_2006:
-        names = tuple(manifest(run).get("runs", []))
-        if names != tuple(r for r in OCT2006 if r.startswith(run.split("_")[0] + "_")):
-            raise Unavailable("Ensemble requires its recorded s0, s1 and s2 members.")
-        return names
+    for ensembles, seeds in ((ENS_2006, OCT2006), (ENS_MERGED, MERGED_SEEDS)):
+        if run in ensembles:
+            names = tuple(manifest(run).get("runs", []))
+            if names != tuple(r for r in seeds if r.startswith(run.split("_")[0] + "_")):
+                raise Unavailable("Ensemble requires its recorded s0, s1 and s2 members.")
+            return names
     if run != ENSEMBLE:
         return (run,)
     names = tuple(manifest(run).get("runs", []))
@@ -49,6 +52,8 @@ def members(run):
 def availability(dataset, run, cfg):
     if dataset == ASSIGNMENT:
         return availability_2006(run, cfg)
+    if dataset == MERGED:
+        return availability_merged(run, cfg)
     try:
         artifact(cfg["traffic"])
         for member in members(run):
@@ -65,6 +70,26 @@ def availability(dataset, run, cfg):
                 raise Unavailable(f"Missing checkpoint: {member}.pt")
             if member in RECIPE_RUNS and not (ROOT / "research/external/mcg_events.csv").is_file():
                 raise Unavailable("Missing local mcg_events.csv.")
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    return ""
+
+
+def availability_merged(run, cfg):
+    """Models trained on October 2006 and 2014-2026 together, with the full feature recipe."""
+    try:
+        if run not in (*MERGED_SEEDS, *ENS_MERGED):
+            raise Unavailable("No checkpoint trained on the merged dataset for this model.")
+        artifact(cfg[TRAFFIC_KEYS[MERGED]])
+        for member in members(run):
+            args = manifest(member).get("args", {})
+            if (args.get("dataset") != "merged" or args.get("features") != RECIPE or args.get("in_steps", 12) != 12
+                    or args.get("hp") or args.get("clean")):
+                raise Unavailable(f"Unsupported checkpoint recipe: {member}")
+            if not (WEIGHTS / f"{member}.pt").is_file():
+                raise Unavailable(f"Missing checkpoint: {member}.pt")
+        if not (ROOT / "research/external/mcg_events.csv").is_file():
+            raise Unavailable("Missing local mcg_events.csv.")
     except (OSError, ValueError) as exc:
         return str(exc)
     return ""
@@ -87,12 +112,12 @@ def availability_2006(run, cfg):
     return ""
 
 
-@lru_cache(maxsize=1)
-def external_channels(cache_path, stamp, ids):
+@lru_cache(maxsize=2)
+def external_channels(cache_path, stamp, ids, dataset=RESEARCH):
     from Assignment_2B.research import more_features
-    data = load_cache(cache_path, stamp, ids)
+    data = load_cache(cache_path, stamp, ids, dataset)
     ext = data.external
-    train = data.times < "2024-01-01"
+    train = data.train_rows
     def standardize(values):
         return (values - values[train].mean()) / values[train].std()
     channels = [ext["ext_dow"] / 7, ext["ext_public_holiday"], ext["ext_school_holiday"],
@@ -106,7 +131,8 @@ def inputs(data, i, steps, advanced=False, exo=None):
     start = i - steps - (4 * week if advanced else 0)
     if start < 0 or i + 4 > len(data.times) or steps < 1:
         raise ValueError("Insufficient history or forecast coverage.")
-    norm = (data.causal(start, i) - data.mean) / data.std
+    mean, std = data.scale(i)
+    norm = (data.causal(start, i) - mean) / std      # merged dataset: NaN where there is no data
     idx = data.times[i-steps:i]
     tod = np.asarray((idx.hour * 60 + idx.minute) / 1440, dtype=np.float32)
     shape = (steps, len(data.ids))
@@ -116,12 +142,17 @@ def inputs(data, i, steps, advanced=False, exo=None):
         from Assignment_2B.research import more_features, events
         cols.extend(broadcast(c) for c in exo[i-steps:i].T)
         j = np.arange(len(norm) - steps, len(norm))
-        cols.extend(norm[j + 4 - lag] for lag in (week, 96))
-        cols.append(np.mean([norm[j + 4 - k * week] for k in range(1, 5)], axis=0, dtype=np.float64))
-        cols.extend(norm[j] - norm[j-lag] for lag in (1, week))
+        # as in research/train.py: steps with no data are left out of the averages, and a feature with no
+        # data at all is 0 (the scaled mean); only the merged dataset has such steps
+        derived = [norm[j + 4 - lag] for lag in (week, 96)]
+        weeks = np.stack([norm[j + 4 - k * week] for k in range(1, 5)])
+        count = np.isfinite(weeks).sum(0)
+        derived.append(np.where(count > 0, np.nansum(weeks, 0, dtype=np.float64) / np.maximum(count, 1), np.nan))
+        derived.extend(norm[j] - norm[j-lag] for lag in (1, week))
         day_mean, day_std = more_features.rolling_mean_std(norm, 96)
         week_mean, _ = more_features.rolling_mean_std(norm, week)
-        cols.extend([day_mean[j], day_std[j], week_mean[j]])
+        derived.extend([day_mean[j], day_std[j], week_mean[j]])
+        cols.extend(np.nan_to_num(c, nan=0.0) for c in derived)
         event = events.event_features(data.times[i-steps+4:i+4])
         cols.extend(broadcast(c) for c in event.T)
     x = np.stack(cols).transpose(0, 2, 1)[None].astype(np.float32)
@@ -188,10 +219,11 @@ class Forecast:
         return dict(zip(self.ids, self.flows[self.horizons.index(horizon)], strict=True))
 
 
-def original_units(raw, data):
+def original_units(raw, data, i=None):
     if raw.shape != (1, len(HORIZONS), len(data.ids)) or not np.isfinite(raw).all():
         raise Unavailable("Invalid checkpoint output shape or nonfinite prediction.")
-    flows = raw[0] * data.std + data.mean
+    mean, std = data.scale(i)
+    flows = raw[0] * std + mean
     if not np.isfinite(flows).all():
         raise Unavailable("Nonfinite inverse-normalized flow.")
     return np.maximum(flows, 0)
@@ -217,14 +249,14 @@ def forecast(dataset, run, origin, cfg=None):
         i = data.position(origin, steps + (4 * 672 if advanced else 0))
         if not data.mask[i-steps:i].any():
             raise Unavailable("The entire recent input window is missing.")
-        exo = external_channels(*key) if advanced else None
+        exo = external_channels(*key, dataset) if advanced else None
         x = inputs(data, i, steps, advanced, exo)
         weights = WEIGHTS / f"{member}.pt"
         try:
             net = network(member, weights.stat().st_mtime_ns, *key, steps, x.shape[1])
             with torch.inference_mode():
                 raw = net(torch.from_numpy(x)).numpy()
-            outputs.append(original_units(raw, data))
+            outputs.append(original_units(raw, data, i))
         except (KeyError, RuntimeError, OSError, EOFError, pickle.UnpicklingError, IndexError) as exc:
             raise Unavailable(f"Incompatible checkpoint {member}: {exc}") from exc
     observed = np.where(data.mask[i:i+4], data.flow[i:i+4], np.nan)

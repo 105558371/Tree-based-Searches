@@ -15,7 +15,7 @@ def test_spreadsheet_to_site_totals_and_cache():
     from make_oct2006 import site_totals
     raw = pd.read_excel(XLS, sheet_name="Data", header=1)
     out = site_totals(XLS)
-    saved = pd.read_csv(ds.ROOT / "data" / ds.DATASETS[ds.ASSIGNMENT], parse_dates=["Date"])
+    saved = pd.read_csv(ds.ROOT / "data" / ds.DATASETS[ds.ASSIGNMENT][0], parse_dates=["Date"])
     # every approach row lands in exactly one site/day total, and no vehicle is lost or added
     assert len(out) == len(saved) == 1210 and out["SCATS Number"].nunique() == 40
     assert out.N_APPROACHES.sum() == len(raw)

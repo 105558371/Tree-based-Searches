@@ -5,12 +5,14 @@ transformer), converts the predicted flow into travel time on each road between 
 (uniform-cost search, `Assignment_2A/src/algos.py`) with Yen's algorithm to return **up to five routes** from an
 origin to a destination site. A Streamlit GUI covers route guidance, traffic forecasts and model evaluation.
 
-Two datasets go through the same pipeline:
+**One dataset.** The assignment's October 2006 data and the VicRoads data for the same 40 sites from 2014 to
+2026 are joined into one 15-minute timeline, and the models are trained on all of it:
 
-| Dataset | What | Train / validate / test |
+| Part of the timeline | Source | Train / validate / test |
 |---|---|---|
-| **October 2006** (the assignment data) | `Scats Data October 2006.xls`, 40 sites, 1-31 Oct 2006 | 1-21 / 22-25 / 26-31 Oct |
-| **2014-2026** (research extension) | VicRoads Traffic Signal Volume Data for the same 40 sites, Jan 2014 - Nov 2026 | 2014-2023 / 2024 / 2025-Nov 2026 |
+| **October 2006** (the assignment data) | `Scats Data October 2006.xls`, 40 sites | 1-21 / 22-25 / 26-31 Oct 2006 |
+| Nov 2006 - Dec 2013 | no 15-minute data is published for these years (VicRoads' volume data starts in 2014; only yearly road averages exist), so the timeline is empty there | - |
+| **2014-2026** | VicRoads Traffic Signal Volume Data, Jan 2014 - Nov 2026 | 2014-2023 / 2024 / Jan 2025 - Nov 2026 |
 
 ## Quick start
 
@@ -19,27 +21,27 @@ Python 3.11 or later. From the repository root:
 ```bash
 pip install -r Assignment_2B/requirements.txt
 cd Assignment_2B
-python research/prepare_data.py --dataset oct2006     # needs data/site_totals_15min_oct2006.csv.gz (committed)
-python research/prepare_data.py                       # 2014-2026 cache (about 2 min)
+python research/prepare_data.py                       # the merged dataset -> research/cache/traffic_merged.npz
 streamlit run gui/app.py                              # opens http://localhost:8501
 ```
 
 Trained weights for every model in the tables below are committed in `outputs/weights/research/`, so the GUI
 works without training. The GUI has three pages:
 
-- **Route Guidance** (sidebar inputs): dataset (October 2006 or 2014-2026), origin and destination SCATS sites
-  (with intersection names), date and time (presets 03:00 / 08:00 / 17:00), prediction model (LSTM, GRU,
-  STAEformer), the Part A search algorithm (A*, uniform-cost, greedy best-first, BFS, DFS, IDA*), the number of
+- **Route Guidance** (sidebar inputs): origin and destination SCATS sites (with intersection names), date
+  (any held-out test day: 26-31 Oct 2006 or Jan 2025 - Nov 2026) and time (presets 03:00 / 08:00 / 17:00),
+  prediction model (LSTM, GRU, STAEformer), the Part A search algorithm (A*, uniform-cost, greedy best-first, BFS, DFS, IDA*), the number of
   routes (1-5), and travel-time settings (speed limit, delay per intersection, which site's flow sets a road's time:
   end site B, start site A or the average of both, and flow per approach). **Find Routes**
   shows up to five routes on the map with their travel time and distance, a table of every route's path, the
   travel time of each road, and the sites coloured by predicted speed. Other models can be compared side by side.
 - **Traffic Forecast:** the predicted flow at all 40 sites for any held-out time, and one site's history and
   next four predictions against what was observed.
-- **Model Evaluation:** the recorded test MAE / RMSE / MAPE of every model by horizon, charts, training curves,
-  and predicted vs actual for a sample time.
+- **Model Evaluation:** the recorded test MAE / RMSE / MAPE of every model by horizon for either test period
+  (26-31 Oct 2006, 2025-2026, or both), next to the same models trained on one period's data only, with charts,
+  training curves, and predicted vs actual for a sample time.
 
-Defaults (dataset, origin 2000, destination 3002, 5 routes, A*, 60 km/h, 30 s, model and time) are read from
+Defaults (origin 2000, destination 3002, 5 routes, A*, 60 km/h, 30 s, model, date and time) are read from
 `gui/config.json` and `gui/replay.json`; **Save these settings as defaults** in the sidebar writes them back.
 
 ## Folder structure
@@ -51,7 +53,7 @@ Assignment_2B/
 ├── core/          travel_time.py (flow -> speed -> time), coordinate correction (coords_mapping.py, sites_aligned.json)
 ├── gui/           app.py (Streamlit GUI), services/ (data, models, routing, metrics), config.json, replay.json
 │                  tbrgs/ + train.py: the first prototype (LSTM/GRU/CNN on 2006 approach averages), `streamlit run gui/app.py -- --prototype`
-├── tests/         20 pytest scenario files (25 checks) and the test report (tests/README.md)
+├── tests/         22 pytest scenario files (31 checks) and the test report (tests/README.md)
 ├── outputs/       weights/research/*.pt and logs/research/*_metrics.json for every trained model
 └── docs/          report material, insights, Part C notes
 ```
@@ -60,7 +62,9 @@ Assignment_2B/
 
 ```bash
 python data/make_oct2006.py "data/Scats Data October 2006.xls" data/site_totals_15min_oct2006.csv.gz
-python research/prepare_data.py --dataset oct2006      # -> research/cache/traffic_oct2006.npz
+python research/prepare_data.py                        # merged dataset -> research/cache/traffic_merged.npz
+python research/prepare_data.py --dataset oct2006      # optional: October 2006 alone (for comparison)
+python research/prepare_data.py --dataset 2014_2026    # optional: 2014-2026 alone (for comparison)
 ```
 
 - The spreadsheet has one row per site **approach** per day (4,192 rows). Approaches are summed into one total
@@ -72,21 +76,38 @@ python research/prepare_data.py --dataset oct2006      # -> research/cache/traff
   interpolated, longer gaps use the site's weekday x time-of-day average from the training period. Loss and
   metrics only count observed values. It also builds a distance graph between sites (Gaussian kernel) for the
   graph models.
-- The 2014-2026 data adds calendar and weather features (`research/external_features.py`, `events.py`,
-  `more_features.py`); see `data/README.md` for how it was downloaded and cleaned.
+- The 2014-2026 data comes from VicRoads' Traffic Signal Volume Data; see `data/README.md` for how it was
+  downloaded and cleaned. No 15-minute data exists for 2007-2013 (Data Vic's volume data starts in 2014; for
+  those years it only publishes yearly average traffic per road), so that stretch of the timeline is empty.
+- **Merging** (`prepare_data.py --dataset merged`): both parts go on one 15-minute timeline, each processed
+  exactly as on its own (same gap filling, from its own training period). A `period` array marks each step as
+  October 2006, 2014-2026 or no data. Two things keep the two parts comparable:
+  - **Scaling per period.** In 2006 ten sites counted only some of their approaches, so their totals are 34-60%
+    of their 2014 totals (site 2825: 15,009 vs 44,054 vehicles a day). Each period is therefore scaled with its
+    own per-site mean and spread (from its training days), and predictions are scaled back the same way.
+  - **Windows stay inside one period.** A training or test window (3 h in, 1 h out) never spans the empty years.
+- **Features for 2006.** The calendar and weather features cover 2006 too: day of week, Victorian public
+  holidays (none in October 2006), school holidays (2006 terms 3 and 4; only 1 Oct was a holiday), COVID
+  lockdowns (none), hourly rain and temperature (Open-Meteo, same source as 2014-2026), cyclical time, and MCG /
+  Melbourne Park events (none in October 2006: the AFL season ended on 30 Sep, the Australian Open is in January).
+  Features built from past traffic (same time last week and yesterday, 4-week average, changes, 24 h and 7-day
+  rolling statistics) use whatever history exists; steps with no data are left out, and a feature with no data
+  at all is set to 0, the scaled mean (e.g. the 4-week average in the first week of October 2006).
 
 ## 2. Models
 
-`research/train.py` trains every model on either dataset with the same split, masking and metrics:
+`research/train.py` trains every model with the same masking and metrics. The main models (LSTM, GRU and
+STAEformer, 3 seeds each, averaged per model by `research/ensemble.py`) are trained on the merged dataset:
 
 ```bash
-# October 2006 (flow + time of day; about 30 s each on a GPU, a few minutes on a CPU)
-python research/train.py --model lstm --dataset oct2006 --epochs 80 --schedule cosine --val-stride 1 --patience 20 --seed 0 --tag s0
-python research/train.py --model gru  --dataset oct2006 ... (same flags)
-python research/train.py --model staeformer --dataset oct2006 ...
-# 2014-2026 with the best feature set (about 16-24 min each on an RTX 5090)
-python research/train.py --model staeformer --features ext+lag+wk4+diff+roll+cyc+event --epochs 80 --schedule cosine --val-stride 1 --patience 20 --seed 0 --tag final_s0
+F=ext+lag+wk4+diff+roll+cyc+event
+python research/train.py --model lstm --dataset merged --features $F --epochs 80 --schedule cosine --val-stride 1 --patience 20 --seed 0 --tag final_s0
+# ... the same for --model gru and --model staeformer, seeds 0-2, then:
+python research/ensemble.py lstm_${F//+/-}_merged_final_s0 lstm_${F//+/-}_merged_final_s1 lstm_${F//+/-}_merged_final_s2 --name lstm_${F//+/-}_merged_final_ens3
 ```
+
+For comparison the same models were also trained on each period alone (`--dataset oct2006 --features base`,
+and `--dataset 2014_2026`).
 
 Task: the last 12 steps (3 h) of flow at all 40 sites -> the next 4 steps (15, 30, 45, 60 min).
 LSTM and GRU (`research/rnn_models.py`) share one network across sites; STAEformer (`research/more_models.py`)
@@ -95,29 +116,33 @@ were also compared (`research/README.md`, `research/EXPERIMENTS.md`).
 
 ## 3. Results (test MAE in vehicles per 15 minutes per site, observed values only)
 
-**October 2006, test 26-31 Oct** (mean ± sd of 3 seeds):
+**Main models, trained on the merged dataset** (3-seed ensembles; mean ± sd of the 3 seeds in brackets):
 
-| Model | MAE | 15 / 30 / 45 / 60 min | RMSE | MAPE | Parameters |
+| Model | 26-31 Oct 2006 | 15 / 30 / 45 / 60 min | Jan 2025 - Nov 2026 | 15 / 30 / 45 / 60 min | Parameters |
 |---|---|---|---|---|---|
-| **STAEformer** | **25.73 ± 0.60** (3-seed ensemble 24.86) | 24.46 / 24.59 / 26.03 / 27.83 | 40.05 | 12.25% | 842k |
-| LSTM | 33.45 ± 0.33 (ensemble 32.96) | 26.83 / 31.38 / 35.61 / 39.96 | 51.30 | 16.12% | 17.7k |
-| GRU | 35.09 ± 1.25 (ensemble 34.23) | 27.17 / 32.37 / 37.68 / 43.15 | 53.77 | 16.40% | 13.3k |
-| Same slot last week (no model) | 34.94 | | | | |
-| Last value (no model) | 55.71 | | | | |
+| **STAEformer** | 22.21 (22.33 ± 0.18) | 21.00 / 21.84 / 22.59 / 23.41 | **23.51** (23.65 ± 0.03) | 22.51 / 23.29 / 23.85 / 24.41 | 1,253k |
+| LSTM | **21.95** (22.04 ± 0.01) | 21.01 / 21.64 / 22.23 / 22.95 | 24.32 (24.45 ± 0.02) | 23.23 / 24.03 / 24.66 / 25.37 | 24k |
+| GRU | 21.96 (22.06 ± 0.05) | 21.06 / 21.72 / 22.23 / 22.85 | 24.45 (24.59 ± 0.01) | 23.30 / 24.13 / 24.82 / 25.55 | 18k |
 
-**2014-2026, test 1 Jan 2025 - 16 Nov 2026** (models selected on 2024):
+RMSE / MAPE: STAEformer 35.51 / 11.06% (2006) and 38.38 / 8.87% (2025-26); LSTM 35.10 / 9.98% and
+39.91 / 9.27%; GRU 35.20 / 10.02% and 40.16 / 9.30%. STAEformer is the GUI's default: it is the most accurate on
+2025-2026 and on both periods together (23.50); on the six October 2006 test days LSTM and GRU are slightly ahead.
 
-| Model | MAE | 15 / 30 / 45 / 60 min | RMSE | MAPE |
-|---|---|---|---|---|
-| **STAEformer, best features, 3 seeds averaged** | **23.49** | 22.50 / 23.27 / 23.82 / 24.38 | 38.37 | 8.86% |
-| LSTM, best features | 24.46 | 23.34 / 24.14 / 24.81 / 25.54 | 40.13 | 9.31% |
-| GRU, best features | 24.57 | 23.40 / 24.24 / 24.93 / 25.70 | 40.34 | 9.37% |
-| STAEformer, flow + time of day | 28.30 | 25.33 / 27.36 / 29.13 / 31.40 | 45.76 | 10.61% |
-| LSTM, flow + time of day | 34.42 | 28.68 / 32.60 / 36.43 / 39.98 | 56.64 | 13.56% |
-| GRU, flow + time of day | 34.47 | 28.42 / 32.54 / 36.43 / 40.49 | 57.15 | 13.03% |
+**Compared with the same models trained on one period only, and with no-model baselines:**
 
-Best features = calendar and weather, same slot last week and yesterday, 4-week average, differences, rolling
-statistics, cyclical time and MCG/Australian Open events. The full story is in `research/EXPERIMENTS.md`.
+| | 26-31 Oct 2006 | Jan 2025 - Nov 2026 |
+|---|---|---|
+| STAEformer / LSTM / GRU, merged dataset | 22.21 / 21.95 / 21.96 | 23.51 / 24.32 / 24.45 |
+| STAEformer / LSTM / GRU, October 2006 only (flow + time of day; 3-seed ensembles) | 24.86 / 32.96 / 34.23 | - |
+| STAEformer (3-seed ensemble) / LSTM / GRU, 2014-2026 only (same features) | - | 23.49 / 24.46 / 24.57 |
+| Same slot last week (where last week was observed) | 35.30 | 46.83 |
+| Last observed value | 55.71 | 58.74 |
+
+Merging cuts the October 2006 error by a third for LSTM and GRU (more training data, and the 2006 days now get
+the calendar, weather and traffic-history features) and costs nothing on 2025-2026.
+Features = calendar and weather, same slot last week and yesterday, 4-week average, differences, rolling
+statistics, cyclical time and MCG/Australian Open events. Graph WaveNet, STGCN, AGCRN, MTGNN, STID and trees were
+compared on 2014-2026 (`research/EXPERIMENTS.md`). More tables: `docs/report_material.md`.
 
 ## 4. Route guidance
 
@@ -136,16 +161,17 @@ statistics, cyclical time and MCG/Australian Open events. The full story is in `
 - **Top-k:** Yen's k-shortest simple paths; every shortest-path call is one of the unmodified Part A tree searches
   (`Assignment_2A/src/algos.py`, chosen in the GUI; default A*). Site positions are given to the searches in
   "seconds at the speed limit", so the straight-line heuristic is a lower bound on travel time and A* still returns
-  the fastest route (the same as uniform-cost search). On 2000 -> 3002 at 08:00: A* and UCS 11.3 min (4 roads),
-  greedy best-first also 11.3 min, BFS and IDA* 16.0 min (fewest roads, 3), DFS 25.2 min.
+  the fastest route (the same as uniform-cost search). On 2000 -> 3002 at 08:00 on 26 Oct 2006 (merged
+  STAEformer): A* and UCS 11.3 min (4 roads), greedy best-first also 11.3 min, BFS and IDA* 13.9 min (fewest
+  roads, 3), DFS 24.4 min.
 
 ## 5. Tests
 
 ```bash
-python -m pytest Assignment_2B/tests -q        # from the repository root: 25 checks in 20 scenario files
+python -m pytest Assignment_2B/tests -q        # from the repository root: 31 checks in 22 scenario files
 ```
 
-Results and the scenario table are in `tests/README.md` (25/25 passed, plus the prototype's 18 cases and the
+Results and the scenario table are in `tests/README.md` (31/31 passed, plus the prototype's 18 cases and the
 Part A runner's 182 checks).
 
 ## Known limitations

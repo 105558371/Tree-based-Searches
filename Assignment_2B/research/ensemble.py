@@ -72,6 +72,10 @@ def main():
     test = score(torch.stack(preds).mean(0), data, windows)
     print(f"{'ensemble (' + str(len(preds)) + ' runs)':32s} test avg MAE {avg_mae(test):.2f}")
     out = {"model": f"Ensemble of {len(preds)}", "runs": a.runs, train.TEST_KEY: test, "members": members}
+    avg = torch.stack(preds).mean(0)
+    for key, sel in train.period_tests(data, windows).items():     # merged dataset: each period's test windows
+        out[key] = score(avg[torch.as_tensor(sel, device=avg.device)], data, windows[sel])
+        print(f"{key:32s} test avg MAE {avg_mae(out[key]):.2f}")
     (train.LOGS / f"{a.name}_metrics.json").write_text(json.dumps(out, indent=2))
     print(json.dumps(test, indent=2))
 

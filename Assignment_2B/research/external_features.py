@@ -9,7 +9,9 @@ Features (all known at prediction time):
     temp_c          hourly 2 m temperature, Boroondara (Open-Meteo historical / ERA5)
 
 Sources:
-    school terms  https://www.vic.gov.au/school-term-dates-and-holidays-victoria
+    school terms  https://www.vic.gov.au/school-term-dates-and-holidays-victoria (2014-2026); 2006 terms 3 and 4
+                  from https://members.optusnet.com.au/lpen/dates.htm, matching a 2006 University of Ballarat
+                  academic calendar (no official page covers 2006)
     lockdowns     Victorian Government announcements, summarised at
                   https://en.wikipedia.org/wiki/COVID-19_lockdowns_in_Melbourne
     weather       https://open-meteo.com/en/docs/historical-weather-api
@@ -20,11 +22,13 @@ import pandas as pd
 import holidays
 
 ROOT = pathlib.Path(__file__).resolve().parent
-WEATHER_CACHE = ROOT / "external" / "weather_hourly_boroondara.csv.gz"
+WEATHER_CACHE = ROOT / "external" / "weather_hourly_boroondara.csv.gz"        # 2014-2026
+WEATHER_EARLY = ROOT / "external" / "weather_hourly_boroondara_2006_2013.csv.gz"  # before 2014 (October 2006 data)
 BOROONDARA = (-37.83, 145.06)    # centre of the 40 sites
 
 # (start, end) inclusive, Victorian government school terms
 SCHOOL_TERMS = [
+    ("2006-07-03", "2006-09-15"), ("2006-10-02", "2006-12-21"),     # terms 3 and 4 of 2006 (the October 2006 data)
     ("2014-01-28", "2014-04-04"), ("2014-04-22", "2014-06-27"), ("2014-07-14", "2014-09-19"), ("2014-10-06", "2014-12-19"),
     ("2015-01-28", "2015-03-27"), ("2015-04-13", "2015-06-26"), ("2015-07-13", "2015-09-18"), ("2015-10-05", "2015-12-18"),
     ("2016-01-27", "2016-03-24"), ("2016-04-11", "2016-06-24"), ("2016-07-11", "2016-09-16"), ("2016-10-03", "2016-12-20"),
@@ -55,9 +59,17 @@ def in_ranges(days, ranges):
 
 
 def fetch_weather(start, end):
-    """Hourly rain and temperature for Boroondara, cached as a csv.gz after the first download."""
-    if WEATHER_CACHE.exists():
-        return pd.read_csv(WEATHER_CACHE, parse_dates=["time"])
+    """Hourly rain and temperature for Boroondara, cached as a csv.gz after the first download
+    (one file for 2014-2026, one for times before 2014)."""
+    if start < "2014":
+        return pd.concat([_fetch(WEATHER_EARLY, start, min(end, "2013-12-31"))]
+                         + ([fetch_weather("2014-01-01", end)] if end >= "2014" else []), ignore_index=True)
+    return _fetch(WEATHER_CACHE, start, end)
+
+
+def _fetch(path, start, end):
+    if path.exists():
+        return pd.read_csv(path, parse_dates=["time"])
     url = ("https://archive-api.open-meteo.com/v1/archive"
            f"?latitude={BOROONDARA[0]}&longitude={BOROONDARA[1]}&start_date={start}&end_date={end}"
            "&hourly=temperature_2m,precipitation&timezone=Australia%2FMelbourne")
@@ -65,8 +77,8 @@ def fetch_weather(start, end):
         hourly = json.load(r)["hourly"]
     df = pd.DataFrame({"time": pd.to_datetime(hourly["time"]),
                        "temp_c": hourly["temperature_2m"], "rain_mm": hourly["precipitation"]})
-    WEATHER_CACHE.parent.mkdir(exist_ok=True)
-    df.to_csv(WEATHER_CACHE, index=False, compression="gzip")
+    path.parent.mkdir(exist_ok=True)
+    df.to_csv(path, index=False, compression="gzip")
     return df
 
 

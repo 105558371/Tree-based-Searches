@@ -1,0 +1,142 @@
+{
+  "model": "Ensemble of 3",
+  "runs": [
+    "staeformer_ext-lag-wk4-diff-roll-cyc-event_merged_final_s0",
+    "staeformer_ext-lag-wk4-diff-roll-cyc-event_merged_final_s1",
+    "staeformer_ext-lag-wk4-diff-roll-cyc-event_merged_final_s2"
+  ],
+  "test_merged": {
+    "15min": {
+      "MAE": 22.502,
+      "RMSE": 36.122,
+      "MAPE": 8.55
+    },
+    "30min": {
+      "MAE": 23.277,
+      "RMSE": 37.852,
+      "MAPE": 8.81
+    },
+    "45min": {
+      "MAE": 23.839,
+      "RMSE": 39.113,
+      "MAPE": 9.0
+    },
+    "60min": {
+      "MAE": 24.397,
+      "RMSE": 40.351,
+      "MAPE": 9.18
+    }
+  },
+  "members": {
+    "staeformer_ext-lag-wk4-diff-roll-cyc-event_merged_final_s0": {
+      "15min": {
+        "MAE": 22.633,
+        "RMSE": 36.395,
+        "MAPE": 8.6
+      },
+      "30min": {
+        "MAE": 23.414,
+        "RMSE": 38.128,
+        "MAPE": 8.87
+      },
+      "45min": {
+        "MAE": 23.998,
+        "RMSE": 39.425,
+        "MAPE": 9.07
+      },
+      "60min": {
+        "MAE": 24.6,
+        "RMSE": 40.743,
+        "MAPE": 9.26
+      }
+    },
+    "staeformer_ext-lag-wk4-diff-roll-cyc-event_merged_final_s1": {
+      "15min": {
+        "MAE": 22.621,
+        "RMSE": 36.333,
+        "MAPE": 8.59
+      },
+      "30min": {
+        "MAE": 23.417,
+        "RMSE": 38.105,
+        "MAPE": 8.86
+      },
+      "45min": {
+        "MAE": 23.997,
+        "RMSE": 39.385,
+        "MAPE": 9.06
+      },
+      "60min": {
+        "MAE": 24.593,
+        "RMSE": 40.659,
+        "MAPE": 9.25
+      }
+    },
+    "staeformer_ext-lag-wk4-diff-roll-cyc-event_merged_final_s2": {
+      "15min": {
+        "MAE": 22.574,
+        "RMSE": 36.204,
+        "MAPE": 8.58
+      },
+      "30min": {
+        "MAE": 23.368,
+        "RMSE": 37.953,
+        "MAPE": 8.85
+      },
+      "45min": {
+        "MAE": 23.945,
+        "RMSE": 39.245,
+        "MAPE": 9.04
+      },
+      "60min": {
+        "MAE": 24.528,
+        "RMSE": 40.526,
+        "MAPE": 9.24
+      }
+    }
+  },
+  "test_oct2006": {
+    "15min": {
+      "MAE": 20.998,
+      "RMSE": 33.964,
+      "MAPE": 10.05
+    },
+    "30min": {
+      "MAE": 21.843,
+      "RMSE": 35.236,
+      "MAPE": 10.71
+    },
+    "45min": {
+      "MAE": 22.591,
+      "RMSE": 35.982,
+      "MAPE": 11.37
+    },
+    "60min": {
+      "MAE": 23.406,
+      "RMSE": 36.87,
+      "MAPE": 12.1
+    }
+  },
+  "test_2025_2026": {
+    "15min": {
+      "MAE": 22.514,
+      "RMSE": 36.139,
+      "MAPE": 8.54
+    },
+    "30min": {
+      "MAE": 23.289,
+      "RMSE": 37.873,
+      "MAPE": 8.8
+    },
+    "45min": {
+      "MAE": 23.849,
+      "RMSE": 39.138,
+      "MAPE": 8.98
+    },
+    "60min": {
+      "MAE": 24.405,
+      "RMSE": 40.379,
+      "MAPE": 9.16
+    }
+  }
+}

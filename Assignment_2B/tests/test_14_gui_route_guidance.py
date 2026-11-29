@@ -1,9 +1,9 @@
 import json
+from services import metrics_service as metrics
 
 
 def test_route_widgets_map_and_summary(ui):
     app, calls = ui
-    app.selectbox(key="dataset").set_value("research_2014_2026").run()   # default dataset is October 2006
     assert not app.exception and app.radio(key="page").options == ["Route Guidance", "Traffic Forecast", "Model Evaluation"]
     start = lambda: app.selectbox(key="start_site").value
     end = lambda: app.selectbox(key="end_site").value
@@ -35,7 +35,7 @@ def test_route_widgets_map_and_summary(ui):
     app.selectbox(key="end_site").set_value(2000).run()
     find().click().run()
     assert app.metric[0].value == "0.0 min"
-    app.selectbox(key="dataset").set_value("assignment_2006").run()
+    app.selectbox(key="model_research_2014_2026").set_value(metrics.ENSEMBLE).run()     # no checkpoint here
     assert find().disabled and not app.metric
     cleared = json.loads(app.get("deck_gl_json_chart")[0].proto.json)
     assert all(not layer["data"] for layer in cleared["layers"] if layer["@@type"] == "PathLayer")

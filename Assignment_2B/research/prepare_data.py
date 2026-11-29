@@ -6,10 +6,19 @@ Two datasets, same processing (--dataset):
                train 2014-2023, validate 2024, test 2025-2026
     oct2006    the assignment's October 2006 data (data/make_oct2006.py)  -> research/cache/traffic_oct2006.npz
                train 1-21 Oct, validate 22-25 Oct, test 26-31 Oct; flow and time of day only
-               (no weather or calendar features: the weather archive starts in 2014)
+    merged     both in one 15-minute timeline (the main dataset)  -> research/cache/traffic_merged.npz
+               train 1-21 Oct 2006 + 2014-2023, validate 22-25 Oct 2006 + 2024, test 26-31 Oct 2006 + 2025-2026.
+               There is no 15-minute data for Nov 2006 - Dec 2013 (VicRoads publishes it from 2014), so those
+               steps are empty: mask False, flow 0, period -1. `period` says which data each step belongs to
+               (0 = October 2006, 1 = 2014-2026); each period keeps its own gap filling, and train.py scales
+               each period separately (in 2006, 10 sites counted fewer approaches, so their totals are lower).
+               The timeline starts 29 days before 1 Oct 2006 so that last-week / 4-week features of the
+               first 2006 windows point at empty steps (no data, left out) instead of off the array.
+               Calendar and weather features cover 2006 too (2006 school terms, Open-Meteo weather).
 
 Output:
     flow       [T, N] vehicles per 15 min, gaps filled (model input)
+    period     [T]    merged dataset only: 0 = October 2006, 1 = 2014-2026, -1 = no data
     mask       [T, N] True where the count was really observed (used for loss/metrics)
     times      [T]    timestamps, 15-minute steps
     sites, lat, lon   [N] SCATS site numbers and coordinates
@@ -34,11 +43,13 @@ DATASETS = {   # name -> (site totals, output, last training slot, external feat
                 "2006-10-21 23:45", False),
 }
 SRC, OUT, TRAIN_END, EXT = DATASETS["2014_2026"]
+MERGED = ROOT / "cache" / "traffic_merged.npz"
+PAD_DAYS = 29      # empty days before 1 Oct 2006 in the merged timeline (>= 4 weeks + 3 h of history)
 VCOLS = [f"V{i:02d}" for i in range(96)]
 
 
-def load_wide():
-    df = pd.read_csv(SRC, parse_dates=["Date"])
+def load_wide(src=None):
+    df = pd.read_csv(src or SRC, parse_dates=["Date"])
     long = df.melt(id_vars=["SCATS Number", "Date"], value_vars=VCOLS,
                    var_name="slot", value_name="flow")
     long["time"] = long.Date + pd.to_timedelta(long.slot.str[1:].astype(int) * 15, unit="min")
@@ -52,10 +63,10 @@ def load_wide():
     return wide.reindex(full), coords.loc[wide.columns]
 
 
-def fill_gaps(wide):
+def fill_gaps(wide, train_end=None):
     filled = wide.interpolate(limit=4, limit_area="inside")
     # weekly profile (weekday x time of day) per site, from training years only
-    train = wide.loc[:TRAIN_END]
+    train = wide.loc[:train_end or TRAIN_END]
     key = lambda idx: idx.dayofweek * 96 + idx.hour * 4 + idx.minute // 15
     profile = train.groupby(key(train.index)).mean()
     fallback = profile.reindex(key(filled.index)).set_index(filled.index)
@@ -74,11 +85,37 @@ def gaussian_adjacency(lat, lon, threshold=0.1):
     return adj.astype(np.float32)
 
 
+def merged():
+    """October 2006 and 2014-2026 in one timeline, each part processed exactly as on its own."""
+    parts = []
+    for name in ("oct2006", "2014_2026"):
+        src, _, train_end, _ = DATASETS[name]
+        wide, coords = load_wide(src)
+        parts.append((wide, fill_gaps(wide, train_end)))
+    assert list(parts[0][0].columns) == list(parts[1][0].columns), "the two datasets cover different sites"
+    full = pd.date_range(parts[0][0].index[0] - pd.Timedelta(days=PAD_DAYS), parts[1][0].index[-1], freq="15min")
+    wide = pd.concat([w for w, _ in parts]).reindex(full)
+    flow = pd.concat([f for _, f in parts]).reindex(full).fillna(0).to_numpy(np.float32)
+    period = np.full(len(full), -1, np.int8)
+    for p, (w, _) in enumerate(parts):
+        period[full.get_indexer(w.index)] = p
+    lat, lon = coords.lat.to_numpy(), coords.lon.to_numpy()
+    ext = {f"ext_{k}": v for k, v in build_features(full).items()}
+    np.savez_compressed(MERGED, flow=flow, mask=wide.notna().to_numpy(), period=period, times=full.to_numpy(),
+                        sites=wide.columns.to_numpy(), lat=lat, lon=lon, adj=gaussian_adjacency(lat, lon), **ext)
+    print(f"{MERGED}: {len(full)} steps x {flow.shape[1]} sites | October 2006 {np.sum(period == 0)} steps, "
+          f"2014-2026 {np.sum(period == 1)} steps, no data {np.sum(period < 0)} steps | "
+          f"{100 * (1 - wide.notna().to_numpy()[period >= 0].mean()):.2f}% of the data steps filled")
+
+
 def main():
     global SRC, OUT, TRAIN_END, EXT
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dataset", choices=list(DATASETS), default="2014_2026")
-    SRC, OUT, TRAIN_END, EXT = DATASETS[ap.parse_args().dataset]
+    ap.add_argument("--dataset", choices=[*DATASETS, "merged"], default="merged")
+    name = ap.parse_args().dataset
+    if name == "merged":
+        return merged()
+    SRC, OUT, TRAIN_END, EXT = DATASETS[name]
     wide, coords = load_wide()
     mask = wide.notna().to_numpy()
     flow = fill_gaps(wide).to_numpy(np.float32)

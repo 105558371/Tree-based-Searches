@@ -98,7 +98,10 @@ def smoke(real_inputs, monkeypatch):
 
 @pytest.fixture
 def ui(monkeypatch, sites, graph, tmp_path):
+    """The GUI on the 2014-2026 dataset (config.json "dataset") with controlled forecasts."""
     calls = []
+    real_config = ds.config
+    monkeypatch.setattr(ds, "config", lambda: {**real_config(), "dataset": ds.RESEARCH})
     monkeypatch.setattr(ds, "catalog", lambda dataset: (sites, [date(2006, 10, 27) if dataset == ds.ASSIGNMENT else date(2025, 1, 1)]))
     monkeypatch.setattr(routing, "road_graph", lambda cfg, selected: graph)
     def availability(dataset, model, cfg):
@@ -116,5 +119,5 @@ def ui(monkeypatch, sites, graph, tmp_path):
     for run in ("lstm", "gru", "gwn", metrics.LSTM_BEST, metrics.GRU_BEST):
         (tmp_path / f"{run}_metrics.json").write_text(json.dumps(report))
     read_records = metrics.records
-    monkeypatch.setattr(metrics, "records", lambda dataset: read_records(dataset, tmp_path))
+    monkeypatch.setattr(metrics, "records", lambda dataset, key=None: read_records(dataset, tmp_path, key))
     return AppTest.from_file(str(ds.GUI / "app.py"), default_timeout=30).run(), calls

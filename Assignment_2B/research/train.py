@@ -66,7 +66,11 @@ FOLD = None             # --fold: (k, K) for blocked K-fold cross-validation on 
 TSF_COLS = ""           # --tsf-cols: which tsfresh columns the "tsf" group uses ("" = all)
 # --dataset: cache file (prepare_data.py --dataset), validation start, test start, key of the test scores
 DATASETS = {"2014_2026": ("traffic.npz", "2024-01-01", "2025-01-01", "test_2025_2026"),
-            "oct2006": ("traffic_oct2006.npz", "2006-10-22", "2006-10-26", "test_oct2006")}
+            "oct2006": ("traffic_oct2006.npz", "2006-10-22", "2006-10-26", "test_oct2006"),
+            "merged": ("traffic_merged.npz", "2024-01-01", "2025-01-01", "test_merged")}
+# merged dataset (prepare_data.py --dataset merged): each period of the timeline keeps its own split and its own
+# per-site scaling; period -> (validation start, test start, key of that period's test scores)
+PERIODS = {0: ("2006-10-22", "2006-10-26", "test_oct2006"), 1: ("2024-01-01", "2025-01-01", "test_2025_2026")}
 CACHE, TEST_KEY = "traffic.npz", "test_2025_2026"
 
 
@@ -108,6 +112,9 @@ def load(device, features="base"):
     groups = parse_features(features)
     d = np.load(ROOT / "cache" / CACHE, allow_pickle=True)
     flow, mask, times = d["flow"], d["mask"], d["times"].astype("datetime64[m]")
+    period = d["period"].astype(np.int64) if "period" in d.files else None    # merged dataset only
+    if period is not None and (FOLD or CLEAN or {"nbr", "det", "tsf", "llm", "fill"} & set(groups)):
+        raise SystemExit("the merged dataset supports the ext/lag/cal/uni/works/wk4/diff/roll/cyc/event groups only")
     if CLEAN:   # sensor faults become gaps: no loss or metric on them, inputs filled as in prepare_data.py
         mask = mask & ~np.load(ROOT / "cache" / "fault_mask.npy")
         wide = pd.DataFrame(np.where(mask, flow, np.nan), index=pd.DatetimeIndex(d["times"]))
@@ -130,6 +137,16 @@ def load(device, features="base"):
              "val": starts[(times[starts] >= VAL_START) & (times[starts] < TEST_START)],
              "test": starts[times[starts] >= TEST_START]}
     train_rows = times < VAL_START
+    if period is not None:
+        # a window's inputs and targets must lie in one period (October 2006 or 2014-2026), never in the
+        # empty years between; each period is split at its own dates
+        starts = starts[(period[starts - IN_STEPS] >= 0) & (period[starts - IN_STEPS] == period[starts + HORIZON - 1])]
+        bounds = np.array([[np.datetime64(v, "m") for v in PERIODS[k][:2]] for k in sorted(PERIODS)])
+        val0, test0 = bounds[period[starts], 0], bounds[period[starts], 1]
+        split = {"train": starts[times[starts] < val0],
+                 "val": starts[(times[starts] >= val0) & (times[starts] < test0)],
+                 "test": starts[times[starts] >= test0]}
+        train_rows = (period >= 0) & (times < bounds[np.maximum(period, 0), 0])
     if FOLD:    # blocked K-fold over every window, 2014 to Nov 2026
         k, K = FOLD
         edges = np.linspace(0, len(starts), K + 1).astype(int)
@@ -142,13 +159,26 @@ def load(device, features="base"):
         train_rows = np.ones(len(times), bool)
         train_rows[val[0]:val[-1] + HORIZON] = False      # scaling statistics from the training blocks only
         print(f"fold {k}/{K}: held out {times[val[0]]} -> {times[val[-1]]}")
-    mean, std = flow[train_rows].mean(0), flow[train_rows].std(0) + 1e-6   # per site
-    std = np.where(std < 1, 1.0, std)                  # guard for nodes with (almost) no training data
+    if period is None:
+        mean, std = flow[train_rows].mean(0), flow[train_rows].std(0) + 1e-6   # per site
+        std = np.where(std < 1, 1.0, std)                  # guard for nodes with (almost) no training data
+        norm = ((flow - mean) / std).astype(np.float32)
+    else:
+        # per period and site, from that period's training rows: in 2006 ten sites counted only some of
+        # their approaches, so their totals sit well below 2014-2026 and one scaling would mix two levels
+        rows = [train_rows & (period == k) for k in sorted(PERIODS)]
+        mean = np.stack([flow[r].mean(0) for r in rows])
+        std = np.stack([flow[r].std(0) for r in rows]) + 1e-6
+        std = np.where(std < 1, 1.0, std)
+        norm = ((flow - mean[np.maximum(period, 0)]) / std[np.maximum(period, 0)]).astype(np.float32)
+        norm[period < 0] = np.nan     # no data: left out of the lag / 4-week / rolling features, then 0
+    z0 = lambda a: np.nan_to_num(a, nan=0.0)                 # a feature with no data = 0 (the scaled mean)
     tod = ((times - times.astype("datetime64[D]")).astype(int) / 1440.0).astype(np.float32)
     t = lambda a: torch.as_tensor(a, device=device)
-    norm = ((flow - mean) / std).astype(np.float32)
-    data = dict(norm=t(norm), flow=t(flow), mask=t(mask),
+    data = dict(norm=t(z0(norm)), flow=t(flow), mask=t(mask),
                 tod=t(tod), mean=t(mean.astype(np.float32)), std=t(std.astype(np.float32)))
+    if period is not None:
+        data["period"] = t(np.maximum(period, 0))
     # per-site channels as (array [T, N], offset): batch() reads array[input step + offset].
     # Offset HORIZON - lag lines the last 4 input steps up with the 4 target slots one lag earlier.
     site = []
@@ -159,12 +189,12 @@ def load(device, features="base"):
     if "works" in groups:
         site.append((t(pad(more_features.works_features(pd.DatetimeIndex(d["times"]), d["sites"]))), 0))
     if "wk4" in groups:      # same slot averaged over the previous 4 weeks, at the target slots
-        site.append((t(more_features.seasonal_mean(norm, WEEK, 4)), HORIZON))
+        site.append((t(z0(more_features.seasonal_mean(norm, WEEK, 4))), HORIZON))
     if "diff" in groups:     # change since the previous step, and versus the same time last week
-        site += [(t(more_features.shifted_diff(norm, 1)), 0), (t(more_features.shifted_diff(norm, WEEK)), 0)]
+        site += [(t(z0(more_features.shifted_diff(norm, 1))), 0), (t(z0(more_features.shifted_diff(norm, WEEK))), 0)]
     if "roll" in groups:     # level and volatility over the past day, level over the past week
         m24, s24 = more_features.rolling_mean_std(norm, 96)
-        site += [(t(m24), 0), (t(s24), 0), (t(more_features.rolling_mean_std(norm, WEEK)[0]), 0)]
+        site += [(t(z0(m24)), 0), (t(z0(s24)), 0), (t(z0(more_features.rolling_mean_std(norm, WEEK)[0])), 0)]
     if "det" in groups:      # the study sites' top detectors (standardised), 0 for neighbour nodes
         site += [(t(pad(extra["det"][:, :, k])), 0) for k in range(extra["det"].shape[2])]
     if "event" in groups:    # MCG / Melbourne Park events are scheduled ahead, so read them at the target slots
@@ -229,7 +259,19 @@ def batch(data, idx):
 
 
 def predict(model, data, idx):
-    return model(batch(data, idx)[0]) * data["std"] + data["mean"]
+    out = model(batch(data, idx)[0])
+    if "period" in data:      # merged dataset: undo the scaling of the window's own period
+        p = data["period"][idx]
+        return out * data["std"][p][:, None] + data["mean"][p][:, None]
+    return out * data["std"] + data["mean"]
+
+
+def period_tests(data, windows):
+    """Merged dataset: test-score key -> boolean selection of `windows` in that period (empty otherwise)."""
+    if "period" not in data:
+        return {}
+    p = data["period"][torch.as_tensor(windows, device=data["period"].device)].cpu().numpy()
+    return {PERIODS[k][2]: p == k for k in sorted(PERIODS)}
 
 
 def masked_mae(pred, y, m):
@@ -290,6 +332,8 @@ def main():
     VAL_START, TEST_START = np.datetime64(val_start), np.datetime64(test_start)
     if args.dataset == "oct2006" and args.features != "base":
         raise SystemExit("the October 2006 data has flow and time of day only: use --features base")
+    if args.dataset == "merged" and args.train_end:
+        raise SystemExit("the merged dataset uses each period's own split: no --train-end")
     TSF_COLS = args.tsf_cols
     IN_STEPS = args.in_steps        # read by load(), batch() and the model builders
     CLEAN = args.clean
@@ -314,7 +358,7 @@ def main():
     if args.init:
         model.load_state_dict(torch.load(WEIGHTS / f"{args.init}.pt", map_location=device))
     run = (args.model + ("" if args.features == "base" else "_" + args.features.replace("+", "-"))
-           + ("_clean" if args.clean else "") + ("_oct2006" if args.dataset == "oct2006" else "")
+           + ("_clean" if args.clean else "") + ({"oct2006": "_oct2006", "merged": "_merged"}.get(args.dataset, ""))
            + (f"_{args.tag}" if args.tag else ""))
     ckpt = WEIGHTS / f"{run}.pt"
     opt = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
@@ -362,6 +406,9 @@ def main():
     test = evaluate(model, data, split["test"], device) if len(split["test"]) and not args.no_test else None
     out = {"model": name, "features": args.features, TEST_KEY: test, "best_val_mae": best,
            "history": history, "args": vars(args)}
+    if test:     # merged dataset: also the scores of each period's test windows
+        out.update({k: evaluate(model, data, split["test"][sel], device)
+                    for k, sel in period_tests(data, split["test"]).items()})
     if FOLD:    # every held-out window (per-epoch validation may use only every n-th)
         out["heldout"] = evaluate(model, data, split["val"], device)
     (LOGS / f"{run}_metrics.json").write_text(json.dumps(out, indent=2))
