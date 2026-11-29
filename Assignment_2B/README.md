@@ -121,7 +121,8 @@ statistics, cyclical time and MCG/Australian Open events. The full story is in `
 ## 4. Route guidance
 
 - **Graph:** `research/external/road_edges.csv`, 374 directed road links between neighbouring SCATS sites with
-  their road distance (OpenStreetMap, `research/road_graph.py`).
+  their road distance (OpenStreetMap, `research/road_graph.py`) and the street shape of each link
+  (`research/road_geometry.py`), so the map draws routes along the roads.
 - **Edge cost A -> B** (`core/travel_time.py`, Traffic Flow to Travel Time Conversion v1.0): the predicted flow at
   B for the departure slot -> veh/h -> speed from flow = -1.4648 s^2 + 93.75 s (under-capacity branch, capped
   at 60 km/h), time = distance / speed + 30 s for the intersection.
