@@ -14,8 +14,10 @@ EDGES = [(2000, 2100, 2.), (2100, 3002, 1.), (2000, 2200, 2.5), (2200, 3002, 1.)
 
 @pytest.fixture
 def sites():
-    return pd.DataFrame({"site_id": IDS, "lat": [-37.8, -37.81, -37.82, -37.83],
-                         "lon": [145., 145.01, 145.02, 145.03], "name": [""]*4})
+    # positions consistent with EDGES: every straight line is shorter than its road, as on real roads, so the
+    # straight-line heuristic of A* never overestimates
+    return pd.DataFrame({"site_id": IDS, "lat": [-37.8, -37.805, -37.812, -37.812],
+                         "lon": [145., 145.012, 145.003, 145.0125], "name": [""]*4})
 
 
 @pytest.fixture

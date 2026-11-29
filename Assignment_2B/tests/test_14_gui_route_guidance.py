@@ -6,9 +6,9 @@ def metric(app, label):
     return next(m.value for m in app.metric if m.label == label)
 
 
-def map_data(app):
-    """The data of the animated route map (an iframe page)."""
-    return read_data(app.get("iframe")[0].proto.srcdoc)
+def map_data(app, kind):
+    """The data of the map of that kind (an iframe page): start, search, traffic or route."""
+    return next((m for m in (read_data(f.proto.srcdoc) for f in app.get("iframe")) if m["kind"] == kind), None)
 
 
 def test_route_widgets_map_and_summary(ui):
@@ -34,10 +34,13 @@ def test_route_widgets_map_and_summary(ui):
     assert len(routes.options) == 2
     routes.set_value(1).run()
     assert metric(app, "Travel time") == "4.5 min" and metric(app, "Distance") == "3.50 km"
-    shown = map_data(app)
-    assert shown["selected"] == 1 and [r["route"] for r in shown["routes"]] == [0, 1]
-    # every directed road is a lane with moving traffic; the 03:00 fixture has no vehicles, so all run at the limit
-    lanes = {(l["a"], l["b"]): l for l in shown["lanes"]}
+    shown = map_data(app, "route")          # tab 3: search + traffic, routes only (no moving traffic)
+    assert shown["selected"] == 1 and [r["route"] for r in shown["routes"]] == [0, 1] and not shown["lanes"]
+    # tab 1: the search on road length alone, replayed from A; it returns the 3 km path via 2100
+    search = map_data(app, "search")
+    assert search["steps"][0]["site"] == 2000 and search["path"] == [2000, 2100, 3002] and search["distance"] == 3
+    # tab 2: every directed road is a lane with moving traffic; the 03:00 fixture has no vehicles, all at the limit
+    lanes = {(l["a"], l["b"]): l for l in map_data(app, "traffic")["lanes"]}
     assert set(lanes) == {(2000, 2100), (2100, 3002), (2000, 2200), (2200, 3002)}
     assert all(l["kmh"] == 60 and l["colour"] == [52, 168, 83] and l["dots"] == 1 for l in lanes.values())
     assert any("Delay from traffic" == m.label for m in app.metric)
@@ -50,6 +53,7 @@ def test_route_widgets_map_and_summary(ui):
     assert metric(app, "Travel time") == "0.0 min"
     app.selectbox(key="model_research_2014_2026").set_value(metrics.ENSEMBLE).run()     # no checkpoint here
     assert find().disabled and not app.metric
-    cleared = map_data(app)
+    assert not any(map_data(app, kind) for kind in ("search", "traffic", "route"))
+    cleared = map_data(app, "start")
     assert not cleared["routes"] and not cleared["lanes"] and cleared["shortest"] is None
     assert not app.exception

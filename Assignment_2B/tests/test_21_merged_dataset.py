@@ -84,7 +84,7 @@ def test_gui_opens_on_the_merged_dataset(monkeypatch, sites, graph):
     assert model.options == [metrics.label(r) for r in metrics.MAIN_MERGED]
     assert model.value == metrics.ENS_MERGED[2]                                         # STAEformer ensemble
     next(b for b in app.button if b.label == "Find Routes").click().run()
-    assert not app.exception and app.metric[0].value.endswith("min")
+    assert not app.exception and next(m for m in app.metric if m.label == "Travel time").value.endswith("min")
     app.radio(key="page").set_value("Model Evaluation").run()
     period = next(w for w in app.radio if w.label == "Test period")
     assert list(period.options) == list(metrics.TEST_PERIODS.values())

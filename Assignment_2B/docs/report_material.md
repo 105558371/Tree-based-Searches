@@ -206,8 +206,16 @@ distance for 401 trips at 08:00 (26%) and 390 at 17:00. Largest differences:
 
 ## 6b. The GUI (screenshots in `docs/gui_screenshots/`)
 
-- **Route Guidance:** the sidebar asks three plain questions (where, when and which prediction, which Assignment A
-  search). After Find Routes, an **animated traffic map** shows every road as two lanes, one per direction, each
+- **Route Guidance** shows the two halves of the system apart, then together, in three tabs:
+  ① **Search only**: the Assignment A search on road length alone (no traffic), replayed step by step (which
+  intersections it expands, in order, the roads it looks at, the path it returns), with all six methods compared
+  on the trip. For 2000 -> 3002: A* expands 15 intersections (132 search nodes), uniform-cost 728 (6,560), greedy
+  best-first 4 (35), BFS 592 (5,137), DFS 7 (68), IDA* 78 (680); A* and UCS return the shortest path (8.10 km,
+  4 roads), BFS and IDA* the fewest roads (11.10 km, 3), DFS a 24.04 km path, greedy best-first 8.10 km here.
+  ② **Traffic only**: the model's prediction on the animated map (below), with the slowest roads.
+  ③ **Fastest route**: the search on predicted travel times.
+  The sidebar asks three plain questions (where, when and which prediction, which Assignment A search). The
+  **animated traffic map** shows every road as two lanes, one per direction, each
   on its left-hand side, coloured by the speed the predicted traffic allows (green free-flowing, amber busy, red
   slow), with moving dots for the predicted vehicles: more dots = more vehicles, faster dots = faster traffic (a
   lane holds flow x length / speed vehicles, one dot per 10). The routes lie on top (blue = chosen, grey =
@@ -225,7 +233,7 @@ distance for 401 trips at 08:00 (26%) and 390 at 17:00. Largest differences:
 
 ## 7. Testing
 
-`tests/README.md` has the full table: 32 pytest checks in 22 scenario files, all passed, plus the
+`tests/README.md` has the full table: 39 pytest checks in 23 scenario files, all passed, plus the
 prototype's 18 cases and the Part A runner's 182 checks. Groups: data validation and processing (TC01, TC17,
 TC21), forecast windows and model inference against the training code (TC02-TC05, TC18, TC22), evaluation
 display (TC06), travel time and routing (TC07-TC13, TC19, TC20, real road graph in TC11), GUI pages driven

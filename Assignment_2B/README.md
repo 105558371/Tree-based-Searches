@@ -32,12 +32,23 @@ works without training. The GUI has three pages:
   (any held-out test day: 26-31 Oct 2006 or Jan 2025 - Nov 2026) and time (presets 03:00 / 08:00 / 17:00),
   prediction model (LSTM, GRU, STAEformer), the Part A search algorithm (A*, uniform-cost, greedy best-first, BFS, DFS, IDA*), the number of
   routes (1-5), and travel-time settings (speed limit, delay per intersection, which site's flow sets a road's time:
-  end site B, start site A or the average of both, and flow per approach). **Find Routes** shows:
-  - an **animated traffic map** (`gui/traffic_map.py`, deck.gl): every road drawn as two lanes, one per direction
+  end site B, start site A or the average of both, and flow per approach). **Find Routes** shows three tabs,
+  so that the search and the prediction can be seen apart and then together:
+  - **① Search only (Assignment A, no traffic):** the chosen Part A search run on road length alone, replayed step
+    by step on the map (play / pause / step / speed): the intersections it expands, numbered in order, the roads it
+    looks at, and the path it returns; then all six methods compared on the trip (path, length, intersections
+    expanded, search nodes created, time). The expansions are recorded through the road graph the search reads
+    (`routing_service.search_trace`); the Part A code is unchanged.
+  - **② Traffic only (model):** the prediction on its own, as below, plus the slowest roads at that time.
+  - **③ Fastest route (search + traffic):** the same search on predicted travel times; the routes on the map
+    (described below) with the shortest-distance route from tab ① for comparison.
+
+  The maps:
+  - an **animated traffic map** (tab ②) (`gui/traffic_map.py`, deck.gl): every road drawn as two lanes, one per direction
     (each on its left-hand side), coloured by the speed the predicted traffic allows (green free-flowing, amber busy,
     red slow), with moving dots for the predicted vehicles (more dots = more vehicles, faster dots = faster
     traffic); pause, speed-up and layer toggles; hover a road for its vehicles/h, speed and time;
-  - the up to five routes on it (blue = chosen, grey = alternatives, with their times), and as a dashed purple line
+  - the up to five routes (tab ③; blue = chosen, grey = alternatives, with their times), and as a dashed purple line
     the **shortest route by distance**, i.e. what the Assignment A search finds without traffic, with a plain
     sentence saying how much longer it would take in the predicted traffic (or that it is also the fastest);
   - travel time, distance, the **delay from traffic** (vs the same route on empty roads), turn-by-turn directions
@@ -61,7 +72,7 @@ Assignment_2B/
 ├── core/          travel_time.py (flow -> speed -> time), coordinate correction (coords_mapping.py, sites_aligned.json)
 ├── gui/           app.py (Streamlit GUI), services/ (data, models, routing, metrics), config.json, replay.json
 │                  tbrgs/ + train.py: the first prototype (LSTM/GRU/CNN on 2006 approach averages), `streamlit run gui/app.py -- --prototype`
-├── tests/         22 pytest scenario files (32 checks) and the test report (tests/README.md)
+├── tests/         23 pytest scenario files (39 checks) and the test report (tests/README.md)
 ├── outputs/       weights/research/*.pt and logs/research/*_metrics.json for every trained model
 └── docs/          report material, insights, Part C notes
 ```
@@ -176,10 +187,10 @@ compared on 2014-2026 (`research/EXPERIMENTS.md`). More tables: `docs/report_mat
 ## 5. Tests
 
 ```bash
-python -m pytest Assignment_2B/tests -q        # from the repository root: 32 checks in 22 scenario files
+python -m pytest Assignment_2B/tests -q        # from the repository root: 39 checks in 23 scenario files
 ```
 
-Results and the scenario table are in `tests/README.md` (32/32 passed, plus the prototype's 18 cases and the
+Results and the scenario table are in `tests/README.md` (39/39 passed, plus the prototype's 18 cases and the
 Part A runner's 182 checks).
 
 ## Known limitations

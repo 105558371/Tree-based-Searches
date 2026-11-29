@@ -74,7 +74,7 @@ def label_spots(paths, selected):
 
 
 def map_data(sites, origin=None, destination=None, routes=(), selected=0, links=None, shortest=None, speed_limit=60.0,
-             basemap=True, focus=None, site_flows=None):
+             basemap=True, focus=None, site_flows=None, kind="map"):
     """routes: [{coords, minutes, km}]; links: {(a, b): {path, kmh, veh_h, minutes, km, label}};
     shortest: {coords, minutes, km} or None. Without an origin no A/B markers are drawn; `focus` rings one site
     and `site_flows` (site -> predicted vehicles per 15 min) goes into the site tooltips.
@@ -98,6 +98,7 @@ def map_data(sites, origin=None, destination=None, routes=(), selected=0, links=
     lat0 = (min(lats) + max(lats)) / 2
     span = max(max(lons) - min(lons), (max(lats) - min(lats)) / math.cos(math.radians(lat0)), 0.004)
     return {
+        "kind": kind,
         "view": {"longitude": (min(lons) + max(lons)) / 2, "latitude": lat0, "zoom": math.log2(260 / span)},
         "basemap": TILES if basemap else [], "speedLimit": speed_limit, "selected": int(selected),
         "sites": [{"site": int(s), "position": point(s), "flow": (round(float(site_flows[s]), 1) if site_flows else None),
@@ -241,4 +242,141 @@ play.innerHTML = playing ? '&#10073;&#10073; Pause traffic' : '&#9654; Play traf
 play.onclick = () => { playing = !playing; play.innerHTML = playing ? '&#10073;&#10073; Pause traffic' : '&#9654; Play traffic'; };
 document.getElementById('show-traffic').onchange = e => { showTraffic = e.target.checked; };
 document.getElementById('show-routes').onchange = e => { showRoutes = e.target.checked; layers = staticLayers(showRoutes); labels = topLayers(showRoutes); };
+</script></body></html>"""
+
+
+# ---------------------------------------------------------------- search replay (no traffic)
+def search_data(sites, graph, trace, origin, destination, basemap=True):
+    """The JSON for search_map: the road network, the intersections the search expanded in order (with the roads
+    it looked at from each), and the path it returned. graph: {(a, b): (km, geometry)}; trace: search_trace()."""
+    pos = sites.set_index("site_id")
+    names = dict(zip(sites.site_id, sites["name"]))
+    point = lambda s: [float(pos.at[s, "lon"]), float(pos.at[s, "lat"])]
+    roads, neighbours = [], {}
+    for (a, b), (km, geometry) in graph.items():
+        neighbours.setdefault(a, []).append(b)
+        if a < b or (b, a) not in graph:
+            roads.append({"a": int(a), "b": int(b), "path": geometry or [point(a), point(b)],
+                          "label": f"{a} - {b}: {km:.2f} km"})
+    path = list(trace["path"] or [])
+    line = [p for a, b in zip(path, path[1:]) for p in (graph[a, b][1] or [point(a), point(b)])]
+    data = map_data(sites, origin, destination, basemap=basemap)
+    data.update(kind="search", roads=roads, algorithm=trace["algorithm"],
+                steps=[{"site": int(s), "children": sorted(int(c) for c in neighbours.get(s, []))} for s in trace["expanded"]],
+                names={int(s): str(n) for s, n in names.items()}, path=[int(s) for s in path], pathLine=line,
+                distance=trace["distance_km"], created=trace["created"], truncated=trace["truncated"])
+    return data
+
+
+def search_map(*args, height=560, **kwargs):
+    """Step-by-step replay of a Part A search as a self-contained HTML page (for st.iframe)."""
+    data = json.dumps(search_data(*args, **kwargs)).replace("</", "<\\/")
+    return SEARCH_PAGE.replace("__HEIGHT__", str(height)).replace("__DATA__", data)
+
+
+SEARCH_PAGE = """<!doctype html><html><head><meta charset="utf-8">
+<script src="https://unpkg.com/deck.gl@9.1.14/dist.min.js"></script>
+<style>
+ html,body{margin:0;height:100%;font-family:"Source Sans Pro",Roboto,Arial,sans-serif;font-size:13px;color:#31333f}
+ #map{position:relative;height:__HEIGHT__px;border-radius:12px;overflow:hidden;background:#eef0f2}
+ .panel{position:absolute;z-index:5;background:rgba(255,255,255,.95);border-radius:10px;padding:8px 11px;
+        box-shadow:0 1px 4px rgba(0,0,0,.18);line-height:1.55}
+ #controls{top:10px;left:10px;right:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+ #status{bottom:22px;left:10px;right:10px;font-size:14px}
+ #legend{top:62px;right:10px;max-width:250px}
+ button{border:1px solid #c7cad1;background:#fff;border-radius:8px;padding:3px 10px;cursor:pointer;font:inherit}
+ .dot{display:inline-block;width:11px;height:11px;border-radius:6px;vertical-align:middle;margin-right:4px}
+ .credit{position:absolute;right:6px;bottom:3px;z-index:5;font-size:10px;color:#555;background:rgba(255,255,255,.75);padding:0 4px}
+</style></head><body>
+<div id="map">
+ <div id="controls" class="panel">
+  <button id="play">&#9654; Play search</button><button id="back">&#9664; Step</button><button id="next">Step &#9654;</button>
+  <button id="restart">&#8634; Restart</button>
+  <input id="step" type="range" min="0" value="0" style="flex:1;min-width:120px">
+  <label>Speed <select id="speed"><option value="1">1</option><option value="3">3</option><option value="8">8</option>
+   <option value="25">25</option><option value="80">80</option></select> steps/s</label>
+ </div>
+ <div id="legend" class="panel">
+  <span class="dot" style="background:#ff8f00"></span>expanded (number = order)<br>
+  <span class="dot" style="border:3px solid #6a1b9a;width:7px;height:7px"></span>expanding now<br>
+  <span class="dot" style="background:#ffcc80;border-radius:2px;height:4px"></span>roads it looked at<br>
+  <span class="dot" style="background:#1a73e8;border-radius:2px;height:5px"></span>path it returns
+ </div>
+ <div id="status" class="panel"></div>
+ <div class="credit">Basemap &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors</div>
+</div>
+<script id="tbrgs-data" type="application/json">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById('tbrgs-data').textContent);
+const FONT = 'Source Sans Pro, Roboto, Arial, sans-serif';
+const where = {}; D.sites.forEach(s => { where[s.site] = s.position; });
+const road = {}; D.roads.forEach(r => { road[r.a + ',' + r.b] = r.path; road[r.b + ',' + r.a] = r.path; });
+const N = D.steps.length, last = N + 1;                 // step N + 1 = the returned path
+const slider = document.getElementById('step'); slider.max = last;
+const name = s => s + ' · ' + (D.names[s] || '').replace(/_/g, ' ').toLowerCase().replace(/\\b\\w/g, c => c.toUpperCase());
+const base = D.basemap.map((url, i) => new deck.TileLayer({id: 'base-' + i, data: url, minZoom: 0, maxZoom: 16, tileSize: 256,
+  renderSubLayers: p => new deck.BitmapLayer(p, {data: null, image: p.data,
+    bounds: [p.tile.boundingBox[0][0], p.tile.boundingBox[0][1], p.tile.boundingBox[1][0], p.tile.boundingBox[1][1]]})}));
+function layers(k) {
+  const done = D.steps.slice(0, Math.min(k, N)), order = {}, looked = [];
+  done.forEach((s, i) => { if (!(s.site in order)) order[s.site] = i + 1;
+                           s.children.forEach(c => road[s.site + ',' + c] && looked.push({path: road[s.site + ',' + c]})); });
+  const now = k >= 1 && k <= N ? D.steps[k - 1] : null;
+  const expanded = Object.keys(order).map(s => ({position: where[s], n: String(order[s]), label: name(s)}));
+  return base.concat([
+    new deck.PathLayer({id: 'roads', data: D.roads, getPath: r => r.path, getColor: [120, 126, 134, 150], getWidth: 2.5,
+      widthUnits: 'pixels', pickable: true}),
+    new deck.PathLayer({id: 'looked', data: looked, getPath: r => r.path, getColor: [255, 167, 38, 200], getWidth: 5,
+      widthUnits: 'pixels', capRounded: true}),
+    new deck.PathLayer({id: 'path', data: k >= last && D.pathLine.length ? [{path: D.pathLine}] : [], getPath: r => r.path,
+      getColor: [26, 115, 232], getWidth: 8, widthUnits: 'pixels', capRounded: true, jointRounded: true}),
+    new deck.ScatterplotLayer({id: 'sites', data: D.sites, getPosition: s => s.position, getRadius: 5, radiusUnits: 'pixels',
+      getFillColor: [255, 255, 255], stroked: true, getLineColor: [95, 99, 104], lineWidthMinPixels: 1.5, pickable: true}),
+    new deck.ScatterplotLayer({id: 'expanded', data: expanded, getPosition: e => e.position, getRadius: 10,
+      radiusUnits: 'pixels', getFillColor: [255, 143, 0], stroked: true, getLineColor: [255, 255, 255], lineWidthMinPixels: 1.5,
+      pickable: true}),
+    new deck.TextLayer({id: 'order', data: expanded, getPosition: e => e.position, getText: e => e.n, getSize: 11,
+      fontWeight: 700, fontFamily: FONT, getColor: [255, 255, 255], getTextAnchor: 'middle', getAlignmentBaseline: 'center'}),
+    new deck.ScatterplotLayer({id: 'now', data: now ? [{position: where[now.site]}] : [], getPosition: e => e.position,
+      getRadius: 17, radiusUnits: 'pixels', filled: false, stroked: true, getLineColor: [106, 27, 154], lineWidthMinPixels: 4}),
+    new deck.ScatterplotLayer({id: 'ends', data: D.ends, getPosition: e => e.position, getRadius: 13, radiusUnits: 'pixels',
+      getFillColor: e => e.colour, stroked: true, getLineColor: [255, 255, 255], lineWidthMinPixels: 3}),
+    new deck.TextLayer({id: 'end-tags', data: D.ends, getPosition: e => e.position, getText: e => e.tag, getSize: 15,
+      fontWeight: 800, fontFamily: FONT, getColor: [255, 255, 255], getTextAnchor: 'middle', getAlignmentBaseline: 'center'}),
+  ]);
+}
+function status(k) {
+  if (k === 0) return '<b>' + D.algorithm + '</b> starts at A. Press Play, or step through it, to watch which intersections it ' +
+    'expands (looks at the roads leaving them) and in what order. It only knows road lengths, no traffic.';
+  if (k <= N) { const s = D.steps[k - 1];
+    return 'Step <b>' + k + '</b> of ' + N + ': expanding <b>' + name(s.site) + '</b>, looking at ' + s.children.length +
+      ' road' + (s.children.length === 1 ? '' : 's') + ' to ' + s.children.join(', '); }
+  if (!D.path.length) return 'No path found.';
+  return '<b>Path found</b> after ' + N + ' expansions' + (D.truncated ? ' (replay shows the first ' + N + ')' : '') + ' and ' +
+    D.created + ' search nodes: ' + D.path.join(' &rarr; ') + ' &middot; <b>' + D.distance.toFixed(2) + ' km</b>';
+}
+const map = new deck.Deck({parent: document.getElementById('map'), initialViewState: D.view, controller: true,
+  layers: layers(0), getTooltip: ({object}) => object && (object.label || null)});
+let k = 0, timer = null;
+function show(step) {
+  k = Math.max(0, Math.min(last, step)); slider.value = k;
+  map.setProps({layers: layers(k)}); document.getElementById('status').innerHTML = status(k);
+  if (k >= last) stop();
+}
+function stop() { clearInterval(timer); timer = null; document.getElementById('play').innerHTML = '&#9654; Play search'; }
+function play() {
+  if (timer) return stop();
+  if (k >= last) show(0);
+  document.getElementById('play').innerHTML = '&#10073;&#10073; Pause';
+  timer = setInterval(() => show(k + 1), 1000 / Number(document.getElementById('speed').value));
+}
+const speed = document.getElementById('speed');
+speed.value = String([1, 3, 8, 25, 80].find(v => N / v <= 20) || 80);      // a replay of about 20 s or less
+speed.onchange = () => { if (timer) { stop(); play(); } };
+document.getElementById('play').onclick = play;
+document.getElementById('next').onclick = () => { stop(); show(k + 1); };
+document.getElementById('back').onclick = () => { stop(); show(k - 1); };
+document.getElementById('restart').onclick = () => { stop(); show(0); };
+slider.oninput = () => { stop(); show(Number(slider.value)); };
+show(0);
 </script></body></html>"""

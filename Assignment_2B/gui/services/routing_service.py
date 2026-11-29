@@ -3,6 +3,7 @@ unmodified Part A tree searches (Assignment_2A/src/algos.py)."""
 import heapq
 import json
 import math
+import time
 from itertools import pairwise
 
 import pandas as pd
@@ -195,3 +196,38 @@ def shortest_distance(graph, origin, destination, algorithm="AS", positions=None
     nodes = search_positions(positions, 3600.0) or {s: (0.0, 0.0) for s in sites}
     paths = top_paths(nodes, {e: km for e, (km, _) in graph.items()}, origin, destination, 1, ALGORITHMS[algorithm][1])
     return paths[0] if paths else None
+
+
+class _Recorder(dict):
+    """A road graph that records every intersection a Part A search expands: all six searches read a node's
+    neighbours through edges.get (Assignment_2A/src/utils.get_sorted_neighbors), once per expansion, so the
+    search code itself stays unmodified."""
+    def __init__(self, data, limit):
+        super().__init__(data)
+        self.expanded, self.limit = [], limit
+
+    def get(self, key, default=None):
+        if len(self.expanded) < self.limit:
+            self.expanded.append(key)
+        return super().get(key, default)
+
+
+def search_trace(graph, origin, destination, algorithm="AS", positions=None, limit=3000):
+    """How a Part A search finds a path on the road network by distance alone (no traffic): the intersections it
+    expands, in order (up to `limit`), the search nodes it created, the path it returns and that path's road km."""
+    if algorithm not in ALGORITHMS:
+        raise ValueError(f"Unknown search algorithm: {algorithm}")
+    name, function = ALGORITHMS[algorithm]
+    sites = {s for link in graph for s in link}
+    nodes = search_positions(positions, 3600.0) or {s: (0.0, 0.0) for s in sites}     # km: straight line <= road
+    adjacency = {s: {} for s in nodes}
+    for (a, b), (km, _) in graph.items():
+        adjacency[a][b] = km
+    recorder = _Recorder(adjacency, limit)
+    start = time.perf_counter()
+    path, created = getattr(algos, function)(nodes, recorder, origin, {destination})
+    elapsed = (time.perf_counter() - start) * 1000
+    path = tuple(path) if path else None
+    return dict(algorithm=name, code=algorithm, path=path, expanded=recorder.expanded, created=created, ms=elapsed,
+                truncated=len(recorder.expanded) >= limit,
+                distance_km=sum(graph[e][0] for e in pairwise(path)) if path else None)

@@ -126,8 +126,8 @@ vehicles will pass each of the 40 SCATS intersections in the next 15 minutes.
 speed limit), plus a delay at every intersection. So every road gets a travel time *for that moment*.
 
 **3. Search for the fastest route.** The Assignment A search (A* by default) looks for the route with the smallest
-total travel time, and Yen's method lists the next-best alternatives. On its own, Assignment A finds the **shortest**
-route by distance; with the predicted traffic it finds the **fastest** one. The map shows both.
+total travel time, and Yen's method lists the next-best alternatives. On its own (tab ①) Assignment A finds the
+**shortest** route by distance; the model (tab ②) predicts the traffic; together (tab ③) they give the **fastest** route.
 """
 
 
@@ -189,7 +189,8 @@ def road_page(cfg, dataset, sites, days):
     if result is None:
         with st.expander("How does TBRGS choose a route?", expanded=True):
             st.markdown(HOW_IT_WORKS)
-        st.iframe(traffic_map.traffic_map(sites, o, d, basemap=basemap, speed_limit=speed, height=520), height=530)
+        st.iframe(traffic_map.traffic_map(sites, o, d, basemap=basemap, speed_limit=speed, kind="start", height=520),
+                  height=530)
         st.caption("White dots = SCATS intersections (hover for names) · A = start · B = destination. "
                    "Choose the trip on the left, then press Find Routes to see the predicted traffic and routes.")
         return
@@ -199,13 +200,74 @@ def road_page(cfg, dataset, sites, days):
     shown = st.radio("Model", list(result), format_func=metrics.label, horizontal=True) if compare else model
     forecast, routes = result[shown]
     graph, costs, details, links = traffic_links(cfg, sites, forecast, 15, speed, delay, flow_site, per_approach)
+    search, traffic, both = st.tabs(["① Search only: how Assignment A finds a path (no traffic)",
+                                     "② Traffic only: what the model predicts",
+                                     "③ Fastest route: search + predicted traffic"])
+    with search:
+        search_tab(sites, graph, o, d, algorithm, positions, basemap)
+    with traffic:
+        traffic_tab(sites, o, d, links, forecast, shown, speed, basemap, label)
+    with both:
+        route_tab(sites, graph, costs, details, routes, o, d, algorithm, positions, speed, delay, flow_site,
+                  per_approach, basemap, label, shown, result if compare else None)
+
+
+def search_tab(sites, graph, o, d, algorithm, positions, basemap):
+    """The Part A search on its own: road lengths only, replayed step by step, and all six methods compared."""
+    st.markdown(f"The Assignment A search on its own. It knows only the roads and **their lengths** (no traffic), and "
+                f"looks for a path from **A** to **B**. Press **Play** to watch **{routing.ALGORITHMS[algorithm][0].replace("*", "\\*")}** "
+                "expand intersections one by one (change the method in the sidebar, step 3).")
+    trace = routing.search_trace(graph, o, d, algorithm, positions)
+    st.iframe(traffic_map.search_map(sites, graph, trace, o, d, basemap=basemap, height=560), height=570)
+    if trace["path"]:
+        a, b, c, e = st.columns(4)
+        a.metric("Path length", f"{trace['distance_km']:.2f} km")
+        b.metric("Roads on the path", len(trace["path"]) - 1)
+        c.metric("Intersections expanded", len(trace["expanded"]))
+        e.metric("Search nodes created", trace["created"])
+    st.markdown("##### All six Assignment A methods on this trip (road length only)")
+    rows = []
+    for code in routing.ALGORITHMS:
+        t = trace if code == algorithm else routing.search_trace(graph, o, d, code, positions)
+        rows.append({"Method": f"{t['algorithm']} ({code})",
+                     "Path found (SCATS sites)": " → ".join(map(str, t["path"])) if t["path"] else "none",
+                     "Length (km)": round(t["distance_km"], 2) if t["path"] else None,
+                     "Roads": len(t["path"]) - 1 if t["path"] else None,
+                     "Intersections expanded": len(t["expanded"]), "Search nodes created": t["created"],
+                     "Time (ms)": round(t["ms"], 2)})
+    st.dataframe(pd.DataFrame(rows), hide_index=True)
+    st.caption("A* and uniform-cost search return the shortest path; A* expands far fewer intersections because its "
+               "straight-line estimate points it towards B. Greedy best-first follows that estimate only (fast, not "
+               "always shortest). BFS and IDA* return the path with the fewest roads, DFS the first one it reaches. "
+               "These are tree searches: an intersection can be expanded more than once, along different paths.")
+
+
+def traffic_tab(sites, o, d, links, forecast, shown, speed, basemap, label):
+    """The model's prediction on its own: every road's predicted vehicles and speed, no route search."""
+    st.markdown(f"What **{metrics.label(shown)}** predicts for **{interval_text(forecast.interval(15))}**, on its own "
+                "(no route search). Each road shows its two directions side by side, each on its own side: the dots are "
+                "the predicted vehicles (more dots = more traffic) and the colour is the speed that traffic allows "
+                "(green free-flowing, amber busy, red slow). Hover a road for its numbers.")
+    st.iframe(traffic_map.traffic_map(sites, o, d, links=links, speed_limit=speed, basemap=basemap, kind="traffic",
+                                      height=560), height=570)
+    slow = sorted(links.items(), key=lambda kv: kv[1]["kmh"])[:8]
+    st.markdown("##### Slowest roads at this time")
+    st.dataframe(pd.DataFrame([{"Road": f"{label(a)} → {label(b)}", "Predicted vehicles/h (one lane)": round(v["veh_h"]),
+                                "Speed (km/h)": round(v["kmh"], 1), "Travel time (min)": round(v["minutes"], 1)}
+                               for (a, b), v in slow]), hide_index=True)
+
+
+def route_tab(sites, graph, costs, details, routes, o, d, algorithm, positions, speed, delay, flow_site, per_approach,
+              basemap, label, shown, compared):
+    """Both together: the search run on travel times from the predicted traffic, i.e. the fastest route."""
+    st.markdown("Now the search uses the **travel time** of every road in the predicted traffic instead of its length, "
+                "so it returns the **fastest** route for the departure time (blue), with up to four alternatives (grey). "
+                "The dashed purple line is the shortest route from tab ①.")
     pos = sites.set_index("site_id")[["lon", "lat"]]
     line = lambda r: r["geometry"] or pos.loc[list(r["site_ids"])].values.tolist()
     shortest_path = routing.shortest_distance(graph, o, d, algorithm, positions) if o != d else None
     shortest = routing.describe(graph, shortest_path, costs, details, speed, delay) if shortest_path else None
     best = routes[0]
-
-    # headline numbers and one plain sentence
     left, right = st.columns([1.05, 2.6], gap="medium")
     with left:
         def route_label(i):
@@ -229,22 +291,19 @@ def road_page(cfg, dataset, sites, days):
         elif shortest:
             extra = (shortest["travel_time_seconds"] - best["travel_time_seconds"]) / 60
             st.info(f"**Why not the shortest road?** The shortest route by distance ({shortest['distance_km']:.2f} km, "
-                    f"the purple dashed line; what Assignment A finds without traffic) would take "
-                    f"**{shortest['travel_time_seconds']/60:.1f} min** in the predicted traffic, {extra:.1f} min longer "
-                    f"than route 1 ({best['distance_km']:.2f} km).")
-        if compare:
+                    f"the purple dashed line from tab ①) would take **{shortest['travel_time_seconds']/60:.1f} min** in "
+                    f"the predicted traffic, {extra:.1f} min longer than route 1 ({best['distance_km']:.2f} km).")
+        if compared:
             st.caption("Fastest route per model")
             st.dataframe([{"Model": metrics.label(r), "Fastest (min)": round(group[1][0]["travel_time_seconds"]/60, 1)}
-                          for r, group in result.items() if group[1]], hide_index=True)
+                          for r, group in compared.items() if group[1]], hide_index=True)
     with right:
         lines = [dict(coords=line(r), minutes=r["travel_time_seconds"] / 60, km=r["distance_km"]) for r in routes]
         alt_shortest = (dict(coords=line(shortest), minutes=shortest["travel_time_seconds"] / 60, km=shortest["distance_km"])
                         if shortest and tuple(shortest["site_ids"]) != tuple(best["site_ids"]) else None)
-        st.iframe(traffic_map.traffic_map(sites, o, d, lines, picked, links, alt_shortest, speed_limit=speed,
-                                          basemap=basemap, height=600), height=610)
-        st.caption(f"Predicted traffic for {interval_text(row['target_interval'])} · drag to move, scroll to zoom, "
-                   "hover a road for its predicted vehicles and speed.")
-
+        st.iframe(traffic_map.traffic_map(sites, o, d, lines, picked, None, alt_shortest, speed_limit=speed,
+                                          basemap=basemap, kind="route", height=560), height=570)
+        st.caption(f"Travel times for {interval_text(row['target_interval'])} · drag to move, scroll to zoom.")
     st.markdown(f"##### Directions for route {picked + 1}")
     steps = [f"{i}. **{label(e['From'])}** → **{label(e['To'])}**: {e['Road km']:.2f} km, "
              f"{e['Seconds'] / 60:.1f} min, {speed_word(e['Speed (km/h)'], speed)} ({e['Speed (km/h)']:.0f} km/h)"
@@ -336,7 +395,8 @@ def forecast_page(cfg, dataset, sites, days):
                     "(green free-flowing, amber busy, red slow). Hover a road or an intersection for numbers.")
     with right:
         st.iframe(traffic_map.traffic_map(sites, links=links, focus=site, site_flows=f.snapshot(h),
-                                          speed_limit=float(cfg["speed_limit_kmh"]), height=520), height=530)
+                                          speed_limit=float(cfg["speed_limit_kmh"]), kind="forecast", height=520),
+                  height=530)
         st.caption("Predicted flow in vehicles/15 min/site at each intersection (hover) · road colours: green "
                    "free-flowing, amber busy (Moderate), red slow")
     site_chart(f, site)
