@@ -68,6 +68,9 @@ def catalog(dataset):
     ids = sorted(rows["SCATS Number"].unique())
     sites = pd.read_json(ROOT / "core/sites_aligned.json").set_index("site").loc[ids].reset_index()
     sites = sites.rename(columns={"site": "site_id"}).assign(name="")
+    names = ROOT / "data" / "site_names.csv"          # intersection names from the 2006 data (data/make_oct2006.py)
+    if names.is_file():
+        sites["name"] = sites.site_id.map(pd.read_csv(names).set_index("site").name).fillna("")
     # The research notes identify a bad coordinate for 4266. Correct only the UI lookup by ID.
     flagged = sites.out_of_bounds.astype(bool)
     if flagged.any():

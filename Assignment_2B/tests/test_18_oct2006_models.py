@@ -7,7 +7,7 @@ from services import data_service as ds, metrics_service as metrics, model_servi
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("run", metrics.MAIN_2006)
+@pytest.mark.parametrize("run", metrics.OCT2006[:3])   # seed 0 of LSTM, GRU, STAEformer
 def test_oct2006_forecast_matches_training_code(run):
     torch = pytest.importorskip("torch")
     cfg = ds.config()

@@ -3,6 +3,7 @@ import json
 
 def test_route_widgets_map_and_summary(ui):
     app, calls = ui
+    app.selectbox(key="dataset").set_value("research_2014_2026").run()   # default dataset is October 2006
     assert not app.exception and app.radio(key="page").options == ["Route Guidance", "Traffic Forecast", "Model Evaluation"]
     start = lambda: app.selectbox(key="start_site").value
     end = lambda: app.selectbox(key="end_site").value
@@ -27,7 +28,10 @@ def test_route_widgets_map_and_summary(ui):
     deck = json.loads(app.get("deck_gl_json_chart")[0].proto.json)
     selected = next(l for l in deck["layers"] if l.get("getColor") == [66, 133, 244])
     assert {r["route"] for r in selected["data"]} == {1}
-    assert list(app.dataframe[0].value.To) == [2200, 3002]
+    edges = next(t.value for t in app.dataframe if "To" in t.value)
+    assert list(edges.To) == [2200, 3002]
+    routes_table = next(t.value for t in app.dataframe if "Path (SCATS sites)" in t.value)
+    assert list(routes_table.Route) == [1, 2] and routes_table["Path (SCATS sites)"][1] == "2000 → 2200 → 3002"
     app.selectbox(key="end_site").set_value(2000).run()
     find().click().run()
     assert app.metric[0].value == "0.0 min"

@@ -1,4 +1,7 @@
 """Three Streamlit views over the same replay services."""
+import json
+
+import altair as alt
 import numpy as np
 import pandas as pd
 import pydeck as pdk
@@ -9,6 +12,8 @@ from services import data_service as ds, metrics_service as metrics, model_servi
 PAGES = ("Route Guidance", "Traffic Forecast", "Model Evaluation")
 TIMES = [f"{h:02}:{m:02}" for h in range(24) for m in range(0, 60, 15)]
 UNITS = "vehicles/15 min/site"
+DATASET_LABELS = {"assignment_2006": "October 2006 (assignment data)",
+                  "research_2014_2026": "2014–2026 (VicRoads, extended data)"}
 EXPECTED_ERRORS = (ValueError, KeyError, OSError, ImportError)
 
 
@@ -16,7 +21,10 @@ def time_controls(days, dataset, cfg):
     eligible = [d for d in days if pd.Timestamp(d) >= ds.SPLITS[dataset][1]]   # held-out test days only
     if not eligible:
         raise ds.Unavailable("No held-out dates available.")
-    day = st.sidebar.selectbox("Local date", eligible, key=f"day_{dataset}")
+    preferred = pd.Timestamp(cfg.get(f"date_{dataset}", eligible[0])).date()
+    day = st.sidebar.selectbox("Date (held-out test days)", eligible, key=f"day_{dataset}",
+                               index=eligible.index(preferred) if preferred in eligible else 0,
+                               format_func=lambda x: f"{x:%a %d %b %Y}")
     def preset():
         choice = st.session_state.preset
         if choice in cfg["presets"]:
@@ -29,9 +37,10 @@ def time_controls(days, dataset, cfg):
 
 def replay_controls(dataset, cfg, days):
     when = time_controls(days, dataset, cfg)
-    advanced = dataset == ds.RESEARCH and st.sidebar.checkbox("Advanced models")
+    advanced = st.sidebar.checkbox("More models", help="Also other architectures and the individual seeds")
     runs = models.model_choices(dataset, advanced)
-    default = next((r for r in [cfg["model"], *runs] if r in runs and not models.availability(dataset, r, cfg)), runs[0])
+    preferred = [cfg.get(f"model_{dataset}"), cfg["model"]]
+    default = next((r for r in [*preferred, *runs] if r in runs and not models.availability(dataset, r, cfg)), runs[0])
     run = st.sidebar.selectbox("Prediction model", runs, index=runs.index(default), format_func=metrics.label,
                                key=f"model_{dataset}")
     return when, run, runs
@@ -63,49 +72,111 @@ def interval_text(bounds):
     return f"{a:%Y-%m-%d %H:%M} – {b:%H:%M}"
 
 
+def site_label(sites):
+    """'2000 · WARRIGAL_RD/TOORAK_RD' for site selectors (number only if the name is unknown)."""
+    names = dict(zip(sites.site_id, sites["name"]))
+    return lambda s: f"{s} · {names[s]}" if names.get(s) else str(s)
+
+
+def travel_settings(cfg):
+    """Parameter settings for the travel-time model; defaults from config.json."""
+    with st.sidebar.expander("Travel-time settings"):
+        speed = st.number_input("Speed limit (km/h)", 10, 130, int(cfg["speed_limit_kmh"]), step=5, key="speed_limit")
+        delay = st.number_input("Delay per intersection (s)", 0, 300, int(cfg["intersection_delay_s"]), step=5,
+                                key="intersection_delay")
+        per_approach = st.checkbox("Use flow per approach", bool(cfg.get("flow_per_approach", True)),
+                                   key="per_approach", help="Divide a site's predicted total by its number of "
+                                   "approaches (roads into it): the flow-speed curve describes one road.")
+        basemap = st.checkbox("Street map background", bool(cfg.get("street_map", True)), key="street_map")
+    return float(speed), float(delay), per_approach, basemap
+
+
+def save_defaults(values):
+    """Write the current choices to config.json / replay.json (the configuration file for the defaults)."""
+    main, replay = ds.GUI / "config.json", ds.GUI / "replay.json"
+    a, b = json.loads(main.read_text()), json.loads(replay.read_text())
+    a.update({k: v for k, v in values.items() if k in ("default_origin", "default_destination", "k_routes",
+              "speed_limit_kmh", "intersection_delay_s", "flow_per_approach", "search_algorithm", "street_map")})
+    b.update({k: v for k, v in values.items() if k in ("dataset", "time") or k.startswith("model_")})
+    main.write_text(json.dumps(a, indent=2) + "\n")
+    replay.write_text(json.dumps(b, indent=2) + "\n")
+
+
+def predicted_speeds(forecast, per_approach, speed_limit):
+    """Site -> (speed km/h on a road into it, flow veh/h used) for the departure slot, as the router computes it."""
+    approaches = ds.approaches() if per_approach else {}
+    out = {}
+    for site, flow in forecast.snapshot(15).items():
+        hourly = 4 * float(flow) / approaches.get(site, 1)
+        out[site] = (routing.flow_to_speed(hourly, speed_limit), hourly)
+    return out
+
+
 def road_page(cfg, dataset, sites, days, build_deck):
     ids = list(sites.site_id)
+    label = site_label(sites)
     def swap():
         st.session_state.start_site, st.session_state.end_site = st.session_state.end_site, st.session_state.start_site
     for key, default in [("start_site", cfg["default_origin"]), ("end_site", cfg["default_destination"])]:
         if st.session_state.get(key) not in ids:
             st.session_state[key] = default if default in ids else ids[0]
-    o = st.sidebar.selectbox("From (SCATS site)", ids, key="start_site")
-    d = st.sidebar.selectbox("To (SCATS site)", ids, key="end_site")
+    st.sidebar.subheader("Trip")
+    o = st.sidebar.selectbox("Origin (SCATS site)", ids, key="start_site", format_func=label)
+    d = st.sidebar.selectbox("Destination (SCATS site)", ids, key="end_site", format_func=label)
     st.sidebar.button("Swap origin and destination", on_click=swap)
+    st.sidebar.subheader("Departure and prediction")
     when, model, runs = replay_controls(dataset, cfg, days)
-    compare = st.sidebar.multiselect("Compare models", [r for r in runs if r != model], format_func=metrics.label)
+    st.sidebar.subheader("Route search")
+    codes = list(routing.ALGORITHMS)
+    algorithm = st.sidebar.selectbox("Search algorithm (Part A)", codes, key="algorithm",
+                                     index=codes.index(cfg.get("search_algorithm", "AS")),
+                                     format_func=lambda c: f"{routing.ALGORITHMS[c][0]} ({c})")
     k = st.sidebar.slider("Number of routes", 1, 5, cfg["k_routes"])
-    basemap = st.sidebar.checkbox("Load online street map", key="street_map")
+    compare = st.sidebar.multiselect("Also compare models", [r for r in runs if r != model], format_func=metrics.label)
+    speed, delay, per_approach, basemap = travel_settings(cfg)
+    if st.sidebar.button("Save these settings as defaults", help="Writes gui/config.json and gui/replay.json"):
+        save_defaults({"default_origin": int(o), "default_destination": int(d), "k_routes": int(k),
+                       "speed_limit_kmh": speed, "intersection_delay_s": delay, "flow_per_approach": per_approach,
+                       "search_algorithm": algorithm, "street_map": basemap, "dataset": dataset,
+                       "time": f"{when:%H:%M}", f"model_{dataset}": model})
+        st.sidebar.success("Saved to config.json and replay.json")
+
+    st.markdown(f"**{label(o)}** → **{label(d)}**  \n"
+                f"Departing {when:%A %d %B %Y, %H:%M} · {metrics.label(model)} · {routing.ALGORITHMS[algorithm][0]}")
     reasons = [models.availability(dataset, r, cfg) for r in [model, *compare]]
     try:
         graph = routing.road_graph(cfg, sites)
     except EXPECTED_ERRORS as exc:
         reasons.append(f"Directed road graph unavailable. {exc}")
         graph = None
+    positions = {int(r.site_id): (float(r.lat), float(r.lon)) for r in sites.itertuples()}
     def calculate():
-        per_approach = ds.approaches() if cfg.get("flow_per_approach", True) else None
-        return {r: routing.routes(graph, models.forecast(dataset, r, when, cfg), o, d, k, approaches=per_approach)
-                for r in [model, *compare]}
-    result = action("Find Routes", (dataset, when, model, tuple(compare), o, d, k),
+        approaches = ds.approaches() if per_approach else None
+        out = {}
+        for r in [model, *compare]:
+            f = models.forecast(dataset, r, when, cfg)
+            out[r] = (f, routing.routes(graph, f, o, d, k, approaches=approaches, algorithm=algorithm,
+                                        positions=positions, speed_limit=speed, delay=delay))
+        return out
+    result = action("Find Routes", (dataset, when, model, tuple(compare), o, d, k, algorithm, speed, delay, per_approach),
                     " ".join(dict.fromkeys(r for r in reasons if r)), calculate, button_area=st)
-    left, center, right = st.columns([1.1, 2.7, 1.2])
+    left, center, right = st.columns([1.15, 2.6, 1.15])
     left.subheader("Routes")
     right.subheader("Summary")
     if result is None:
         center.pydeck_chart(build_deck(sites, o, d, [], basemap=basemap), height=560)
-        center.caption("SCATS sites · A = origin · B = destination")
+        center.caption("Grey dots = SCATS sites (hover for names) · A = origin · B = destination. "
+                       "Choose the trip and settings on the left, then Find Routes.")
         return
-    if not result[model]:
+    if not result[model][1]:
         center.info("No directed path between these sites.")
         return
     shown = left.radio("Model", list(result), format_func=metrics.label, horizontal=True) if compare else model
-    routes = result[shown]
+    forecast, routes = result[shown]
     best = routes[0]["travel_time_seconds"]
     def route_label(i):
         row = routes[i]
-        delta = (row["travel_time_seconds"] - best) / 60
-        suffix = "Fastest" if i == 0 else f"+{delta:.1f} min"
+        suffix = "Fastest" if i == 0 else f"+{(row['travel_time_seconds'] - best) / 60:.1f} min"
         return f"{row['travel_time_seconds']/60:.1f} min ({row['distance_km']:.2f} km) · {suffix}"
     picked = left.radio("Route", list(range(len(routes))), format_func=route_label)
     row = routes[picked]
@@ -114,9 +185,11 @@ def road_page(cfg, dataset, sites, days, build_deck):
                   minutes=r["travel_time_seconds"]/60, km=r["distance_km"], schematic=r["geometry"] is None)
              for r in routes]
     with center:
-        st.pydeck_chart(build_deck(sites, o, d, lines, picked, basemap=basemap), height=560)
-        st.caption("A = origin · B = destination · Blue = selected route · Grey = alternatives. "
-                   "Dashed links are schematic. Solid lines follow supplied road geometry.")
+        st.pydeck_chart(build_deck(sites, o, d, lines, picked, basemap=basemap,
+                                   speeds=predicted_speeds(forecast, per_approach, speed)), height=560)
+        st.caption("A = origin · B = destination · Blue = selected route · Grey = alternatives · Each site is coloured by "
+                   f"the predicted speed on roads into it: green ≥ {0.9*speed:.0f} km/h, amber "
+                   f"{0.75*speed:.0f}–{0.9*speed:.0f}, red < {0.75*speed:.0f} (hover for flow and speed).")
     with right:
         st.metric("Est. travel time", f"{row['travel_time_seconds']/60:.1f} min")
         st.metric("Distance", f"{row['distance_km']:.2f} km")
@@ -125,16 +198,21 @@ def road_page(cfg, dataset, sites, days, build_deck):
         if o == d:
             st.info("Origin equals destination. No travel required.")
         if compare:
-            st.dataframe([{"Model": metrics.label(r), "Fastest ETA (min)": group[0]["travel_time_seconds"]/60}
-                          for r, group in result.items() if group], hide_index=True)
-    with st.expander("Route details"):
-        st.write(" → ".join(map(str, row["site_ids"])))
+            st.dataframe([{"Model": metrics.label(r), "Fastest (min)": round(group[1][0]["travel_time_seconds"]/60, 1)}
+                          for r, group in result.items() if group[1]], hide_index=True)
+    st.subheader(f"All {len(routes)} routes")
+    st.dataframe(pd.DataFrame([{
+        "Route": i + 1, "Travel time (min)": round(r["travel_time_seconds"] / 60, 1),
+        "Distance (km)": round(r["distance_km"], 2), "Intersections": len(r["site_ids"]) - 1,
+        "Path (SCATS sites)": " → ".join(map(str, r["site_ids"]))} for i, r in enumerate(routes)]), hide_index=True)
+    with st.expander(f"Route {picked + 1}: travel time of each road"):
+        st.write(" → ".join(label(s) for s in row["site_ids"]))
         st.dataframe(pd.DataFrame(row["edge_details"]), hide_index=True)
-        st.write(f"Total {row['travel_time_seconds']:.2f} s")
-    st.caption(("Each directed link uses its destination site's predicted departure-slot flow per approach, ×4 for veh/h. "
-                if cfg.get("flow_per_approach", True) else
-                "Each directed link uses its destination site's predicted departure-slot flow ×4 for veh/h. ") +
-               "Travel times use one static snapshot and include the core intersection delay.")
+        st.write(f"Total {row['travel_time_seconds']:.1f} s")
+    st.caption(("Each road A→B uses B's predicted flow per approach for the departure slot, ×4 for veh/h. "
+                if per_approach else "Each road A→B uses B's predicted flow for the departure slot, ×4 for veh/h. ")
+               + f"Speed from the flow-speed curve (capped at {speed:.0f} km/h), time = road distance / speed + "
+               f"{delay:.0f} s per intersection. One flow snapshot is used for the whole trip.")
 
 
 def forecast_map(sites, forecast, horizon, selected):
@@ -166,7 +244,7 @@ def site_chart(f, site):
 def forecast_page(cfg, dataset, sites, days):
     when, model, _ = replay_controls(dataset, cfg, days)
     reason = models.availability(dataset, model, cfg)
-    site = st.sidebar.selectbox("SCATS site", list(sites.site_id), key=f"site_{dataset}")
+    site = st.sidebar.selectbox("SCATS site", list(sites.site_id), key=f"site_{dataset}", format_func=site_label(sites))
     horizons = models.horizons(dataset, model, cfg)
     default = horizons.index(cfg["horizon"]) if cfg["horizon"] in horizons else 0
     h = st.sidebar.selectbox("Horizon (minutes)", horizons, index=default if horizons else None,
@@ -209,7 +287,7 @@ def evaluation_page(cfg, dataset, sites, days):
         defaults = [r for r in (*metrics.MAIN, "lstm", "gru") if r in docs]
         basic = defaults + [r for r in ("gwn",) if r in docs]
     else:
-        defaults = basic = [r for r in metrics.OCT2006 if r in docs]
+        defaults = basic = [r for r in metrics.MAIN_2006 if r in docs]
     runs = list(docs) if st.sidebar.checkbox("Advanced experiments") else basic
     chosen = st.sidebar.multiselect("Compare recorded models", runs, default=defaults, format_func=metrics.label)
     if not chosen:
@@ -222,9 +300,24 @@ def evaluation_page(cfg, dataset, sites, days):
     table = metrics.scores(docs, chosen, metric, ds.TEST_KEYS[dataset])
     selected = table[table["Horizon (min)"] == h]
     st.dataframe(selected, hide_index=True)
+    left, right = st.columns(2)
     if selected[metric].notna().any():
-        st.bar_chart(selected.set_index("Model")[metric], y_label=f"{metric} ({unit})")
-    st.line_chart(table.pivot(index="Horizon (min)", columns="Model", values=metric), y_label=f"{metric} ({unit})")
+        bars = (alt.Chart(selected).mark_bar().encode(
+            x=alt.X(f"{metric}:Q", title=f"{metric} ({unit}), {h} min ahead"),
+            y=alt.Y("Model:N", sort="x", title=None, axis=alt.Axis(labelLimit=320)),
+            color=alt.Color("Model:N", legend=None),
+            tooltip=["Model", alt.Tooltip(f"{metric}:Q", format=".2f")]).properties(height=40 * len(selected) + 40))
+        left.altair_chart(bars, use_container_width=True)
+    lines = (alt.Chart(table).mark_line(point=True).encode(
+        x=alt.X("Horizon (min):O", title="Minutes ahead"), y=alt.Y(f"{metric}:Q", title=f"{metric} ({unit})",
+        scale=alt.Scale(zero=False)), color=alt.Color("Model:N", legend=alt.Legend(orient="bottom", columns=2, labelLimit=320)),
+        tooltip=["Model", "Horizon (min)", alt.Tooltip(f"{metric}:Q", format=".2f")]))
+    right.altair_chart(lines, use_container_width=True)
+    wide = table.pivot(index="Model", columns="Horizon (min)", values=metric)
+    wide.columns = [f"{c} min" for c in wide.columns]
+    wide["Mean"] = wide.mean(axis=1)
+    st.caption(f"{metric} by horizon (each row: one model)")
+    st.dataframe(wide.sort_values("Mean").round(2))
     run = st.selectbox("Inspect model", chosen, format_func=metrics.label)
     history_runs = docs[run].get("runs", [run])
     for member in history_runs:
@@ -237,7 +330,7 @@ def evaluation_page(cfg, dataset, sites, days):
     st.subheader("Actual vs predicted")
     reason = models.availability(dataset, run, cfg)
     when = time_controls(days, dataset, cfg)
-    site = st.selectbox("Sample SCATS site", list(sites.site_id))
+    site = st.selectbox("Sample SCATS site", list(sites.site_id), format_func=site_label(sites))
     f = action("Load sample", (dataset, run, when), reason, lambda: models.forecast(dataset, run, when, cfg))
     if f is not None:
         st.caption(f"Single historical window · {metrics.label(run)} · {when} · observed targets shown where available")
@@ -248,16 +341,17 @@ def render(build_deck):
     st.set_page_config(page_title="TBRGS", layout="wide")
     st.markdown("<style>.block-container{padding-top:2rem} [data-testid=stMetricValue]{font-size:1.9rem}</style>",
                 unsafe_allow_html=True)
-    page = st.sidebar.radio("Navigation", PAGES, key="page")
+    st.sidebar.title("TBRGS")
+    st.sidebar.caption("Traffic-based Route Guidance System · Boroondara, Melbourne")
+    page = st.sidebar.radio("Page", PAGES, key="page")
     st.title(page)
     try:
         cfg = ds.config()
         dataset = st.sidebar.selectbox("Dataset", list(ds.DATASETS), index=list(ds.DATASETS).index(cfg["dataset"]),
-                                       key="dataset")
+                                       key="dataset", format_func=DATASET_LABELS.get)
         sites, days = ds.catalog(dataset)
-        st.sidebar.caption(f"{len(sites)} SCATS sites · {days[0]} – {days[-1]}")
-        if dataset == ds.RESEARCH:
-            st.caption("Historical replay · Melbourne local clock · Research dataset 2014–2026")
+        st.sidebar.caption(f"{len(sites)} SCATS sites · {days[0]:%d %b %Y} – {days[-1]:%d %b %Y} · "
+                           f"models trained before {ds.SPLITS[dataset][0]:%d %b %Y}, tested from {ds.SPLITS[dataset][1]:%d %b %Y}")
         if page == PAGES[0]:
             road_page(cfg, dataset, sites, days, build_deck)
         elif page == PAGES[1]:

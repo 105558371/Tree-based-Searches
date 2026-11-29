@@ -39,5 +39,5 @@ Assignment_2B/tests/test_19_flow_per_approach.py::test_per_approach_flow_keeps_p
     from _pytest.python import CallSpec2
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-- generated xml file: /tmp/claude-1000/-home-long-Desktop-Assignment-2B/8d30869c-610b-4326-a5c7-6a84204b7ec6/scratchpad/wt/Assignment_2B/tests/results/junit-20261129-030054.xml -
-======================== 24 passed, 1 warning in 5.46s =========================
+- generated xml file: /tmp/claude-1000/-home-long-Desktop-Assignment-2B/8d30869c-610b-4326-a5c7-6a84204b7ec6/scratchpad/wt/Assignment_2B/tests/results/junit-20261129-135729.xml -
+======================== 24 passed, 1 warning in 4.67s =========================

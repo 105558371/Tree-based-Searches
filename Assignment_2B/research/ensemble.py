@@ -6,6 +6,7 @@ Usage: python research/ensemble.py RUN [RUN ...] --name NAME
 Writes outputs/logs/research/<NAME>_metrics.json.
 """
 import argparse, json
+import numpy as np
 import torch
 import train
 
@@ -14,11 +15,15 @@ def member_predictions(run, device, cache):
     """Rebuild a run from the settings in its metrics json and predict every test window."""
     args = json.loads((train.LOGS / f"{run}_metrics.json").read_text())["args"]
     features = args.get("features", "base")
+    # dataset of the run (train.py --dataset): cache file, split dates and the key of the test scores
+    train.CACHE, val_start, test_start, train.TEST_KEY = train.DATASETS[args.get("dataset", "2014_2026")]
+    train.VAL_START, train.TEST_START = np.datetime64(val_start), np.datetime64(test_start)
+    train.TRAIN_END = np.datetime64(args.get("train_end") or val_start)
     train.IN_STEPS = args.get("in_steps", 12)          # read by batch() and the model builders
     train.CLEAN = args.get("clean", False)             # read by load()
     train.MODEL_HP = train.parse_hp(args.get("hp", ""))   # read by the STAEformer builder
     train.TSF_COLS = args.get("tsf_cols", "")          # read by load()
-    key = (features, train.CLEAN, train.TSF_COLS)      # the test windows don't depend on --train-end
+    key = (features, train.CLEAN, train.TSF_COLS, train.CACHE)   # the test windows don't depend on --train-end
     if key not in cache:
         cache[key] = train.load(device, features)
     data, split, adj = cache[key]
@@ -66,7 +71,7 @@ def main():
         print(f"{run:32s} test avg MAE {avg_mae(members[run]):.2f}")
     test = score(torch.stack(preds).mean(0), data, windows)
     print(f"{'ensemble (' + str(len(preds)) + ' runs)':32s} test avg MAE {avg_mae(test):.2f}")
-    out = {"model": f"Ensemble of {len(preds)}", "runs": a.runs, "test_2025_2026": test, "members": members}
+    out = {"model": f"Ensemble of {len(preds)}", "runs": a.runs, train.TEST_KEY: test, "members": members}
     (train.LOGS / f"{a.name}_metrics.json").write_text(json.dumps(out, indent=2))
     print(json.dumps(test, indent=2))
 

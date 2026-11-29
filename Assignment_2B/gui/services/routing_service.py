@@ -1,4 +1,5 @@
-"""Directed road snapshot and Yen spur paths using the unmodified Part A UCS."""
+"""Directed road snapshot and top-k routes: Yen's algorithm, where every shortest-path call is one of the
+unmodified Part A tree searches (Assignment_2A/src/algos.py)."""
 import heapq
 import json
 import math
@@ -13,6 +14,31 @@ from .data_service import Unavailable, artifact
 
 class SearchLimit(ValueError):
     pass
+
+
+# Part A methods: code -> (name, function in algos, looked up at call time). Every search takes (nodes, edges, origin, destinations), where nodes maps a
+# site to (x, y) for the heuristics and edges[a][b] is the travel time in seconds.
+ALGORITHMS = {
+    "AS": ("A* search", "a_star_tree_search"),
+    "CUS1": ("Uniform-cost search", "uniform_cost_tree_search"),
+    "GBFS": ("Greedy best-first search", "greedy_best_first_tree_search"),
+    "BFS": ("Breadth-first search", "breadth_first_tree_search"),
+    "DFS": ("Depth-first search", "depth_first_tree_search"),
+    "CUS2": ("IDA* (fewest moves)", "iterative_deepening_a_star"),
+}
+
+
+def search_positions(positions, speed_limit=60.0):
+    """Site -> (x, y) in "seconds at the speed limit": local km times 3600 / speed_limit. The straight-line
+    distance between two sites is then the time needed to drive it at the limit with no delay, a lower bound on
+    any route's travel time (roads are at least as long, speeds at most the limit, delays are added), so the
+    Part A heuristic stays admissible and A* still returns the fastest route."""
+    if not positions:
+        return {}
+    lat0 = sum(lat for lat, _ in positions.values()) / len(positions)
+    scale = 3600.0 / speed_limit
+    return {s: ((lon * math.cos(math.radians(lat0)) * 111.320) * scale, (lat * 110.574) * scale)
+            for s, (lat, lon) in positions.items()}
 
 
 def read_graph(frame, sites):
@@ -45,24 +71,26 @@ def road_graph(cfg, sites):
     return read_graph(pd.read_csv(path), sites)
 
 
-def edge_cost(km, flow):
+def edge_cost(km, flow, speed_limit=60.0, delay=30.0):
     if not math.isfinite(km) or km <= 0 or not math.isfinite(flow) or flow < 0:
         raise ValueError("Distance must be positive and destination flow nonnegative and finite.")
-    return travel_time_seconds(km, flow)
+    return travel_time_seconds(km, flow, speed_limit, delay)
 
 
-def shortest(nodes, adjacency, origin, dest):
-    path, created = algos.uniform_cost_tree_search(nodes, adjacency, origin, {dest})
+def shortest(nodes, adjacency, origin, dest, search="uniform_cost_tree_search"):
+    path, created = getattr(algos, search)(nodes, adjacency, origin, {dest})
     if path is None and created >= algos.MAX_NODES:
-        raise SearchLimit("A2A UCS reached its node limit. Search is incomplete.")
+        raise SearchLimit("The Part A search reached its node limit. Search is incomplete.")
     return tuple(path) if path else None
 
 
-def top_paths(nodes, edges, origin, dest, k):
+def top_paths(nodes, edges, origin, dest, k, search="uniform_cost_tree_search"):
     adjacency = {s: {} for s in nodes}
     for (a, b), seconds in edges.items():
         adjacency[a][b] = seconds
-    first = shortest(nodes, adjacency, origin, dest)
+    if not isinstance(nodes, dict):          # site ids only: no positions, so heuristics are 0
+        nodes = {s: (0.0, 0.0) for s in nodes}
+    first = shortest(nodes, adjacency, origin, dest, search)
     if first is None:
         return []
     accepted, seen, candidates = [first], {first}, []
@@ -74,7 +102,7 @@ def top_paths(nodes, edges, origin, dest, k):
             removed = set(root[:-1])
             restricted = {a: {b: w for b, w in nbrs.items() if b not in removed and (a, b) not in blocked}
                           for a, nbrs in adjacency.items() if a not in removed}
-            tail = shortest(nodes, restricted, spur, dest)
+            tail = shortest(nodes, restricted, spur, dest, search)
             if tail:
                 path = root[:-1] + tail
                 if path not in seen:
@@ -86,11 +114,17 @@ def top_paths(nodes, edges, origin, dest, k):
     return sorted(accepted, key=lambda p: (sum(edges[e] for e in pairwise(p)), p))
 
 
-def routes(graph, forecast, origin, destination, k, horizon=15, approaches=None):
+def routes(graph, forecast, origin, destination, k, horizon=15, approaches=None, algorithm="CUS1",
+           positions=None, speed_limit=60.0, delay=30.0):
     """Up to k fastest routes. The models predict each site's total flow (all approaches). With `approaches`
     (site -> number of approaches) an edge A->B uses B's flow per approach, i.e. the flow on one road into B,
     which is what the flow-speed curve describes; site totals are mostly above its capacity of 1500 veh/h
-    in the daytime, which would give every road the same capped speed whatever the prediction."""
+    in the daytime, which would give every road the same capped speed whatever the prediction.
+    `algorithm` is a Part A method code (ALGORITHMS); `positions` (site -> (lat, lon)) feeds its heuristic."""
+    if algorithm not in ALGORITHMS:
+        raise ValueError(f"Unknown search algorithm: {algorithm}")
+    if not 0 < speed_limit <= 130 or not 0 <= delay <= 600:
+        raise ValueError("Speed limit must be in (0, 130] km/h and the intersection delay in [0, 600] s.")
     if origin not in forecast.ids or destination not in forecast.ids:
         raise ValueError("Unknown origin or destination site.")
     if type(k) is not int or not 1 <= k <= 5:
@@ -101,19 +135,21 @@ def routes(graph, forecast, origin, destination, k, horizon=15, approaches=None)
     details, costs = {}, {}
     for (a, b), (km, geometry) in graph.items():
         flow = float(flows[b]) / (approaches.get(b, 1) if approaches else 1)
-        seconds = edge_cost(km, flow)
+        seconds = edge_cost(km, flow, speed_limit, delay)
         costs[a, b] = seconds
         details[a, b] = {"From": a, "To": b, "Road km": km,
                          ("B flow per approach (veh/15 min)" if approaches else "B flow (veh/15 min)"): flow,
-                         "Speed (km/h)": flow_to_speed(4 * flow), "Seconds": seconds}
+                         "Speed (km/h)": flow_to_speed(4 * flow, speed_limit), "Seconds": seconds}
     result = []
-    for path in top_paths(forecast.ids, costs, origin, destination, k):
+    name, search = ALGORITHMS[algorithm]
+    nodes = search_positions(positions, speed_limit) or {s: (0.0, 0.0) for s in forecast.ids}
+    for path in top_paths(nodes, costs, origin, destination, k, search):
         edges = list(pairwise(path))
         rows = [details[e] for e in edges]
         geometry = [p for e in edges for p in graph[e][1]] if edges and all(graph[e][1] for e in edges) else None
         result.append(dict(site_ids=path, edge_details=rows, distance_km=sum(r["Road km"] for r in rows),
                            travel_time_seconds=sum(costs[e] for e in edges), geometry=geometry,
                            model_id=forecast.model, dataset_id=forecast.dataset,
-                           target_interval=forecast.interval(horizon), algorithm="A2A UCS / Yen",
+                           target_interval=forecast.interval(horizon), algorithm=f"{name} (Part A) + Yen top-k",
                            status="no travel" if len(path) == 1 else "ok"))
     return result

@@ -16,7 +16,7 @@ cache and the October 2006 cache were all present.
 | Prototype test cases (`gui/tests/run_tests.py`) | 18 | 0 | 0 | Data, LSTM/GRU/CNN training, routing and GUI on the October 2006 file |
 | Existing Assignment 2A regression | 182 | 0 | 0 | Original runner and expected.csv |
 
-Evidence: [JUnit XML](results/junit-20261129-030054.xml), [pytest console](results/all-20261129-030054.txt),
+Evidence: [JUnit XML](results/junit-20261129-135729.xml), [pytest console](results/all-20261129-135729.txt),
 [prototype results](results/prototype-20261129-030054.csv), [Assignment 2A console](results/a2a-20261129-030054.txt).
 
 ## Reproduce (from the repository root)

@@ -13,7 +13,7 @@ def test_recorded_json_and_masked_errors():
     assert all("cv5" not in run and "oct2006" not in run for run in docs)
     # October 2006 runs are kept apart: their scores are on 26-31 Oct 2006, under their own key
     for run, doc in m.records(ds.ASSIGNMENT).items():
-        assert run in m.OCT2006 and ds.TEST_KEYS[ds.RESEARCH] not in doc
+        assert run in (*m.OCT2006, *m.ENS_2006) and ds.TEST_KEYS[ds.RESEARCH] not in doc
         oct_table = m.scores({run: doc}, [run], "MAE", ds.TEST_KEYS[ds.ASSIGNMENT])
         assert list(oct_table.MAE) == [doc["test_oct2006"][f"{h}min"]["MAE"] for h in ds.HORIZONS]
     assert m.scores({"x": {"test_2025_2026": {"15min": {"MAE": None}}}}, ["x"], "MAE").MAE.isna().all()

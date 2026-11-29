@@ -9,14 +9,14 @@ import pandas as pd
 
 from .data_service import (ASSIGNMENT, RESEARCH, STEP, HORIZONS, ROOT, TRAFFIC_KEYS, Unavailable, artifact,
                            catalog, config, load_cache)
-from .metrics_service import (BASE, ENSEMBLE, LOGS, MAIN, MAIN_2006, MEMBERS, OCT2006, RECIPE, RECIPE_RUNS,
-                              WEIGHTS)
+from .metrics_service import (BASE, ENS_2006, ENSEMBLE, LOGS, MAIN, MAIN_2006, MEMBERS, OCT2006, RECIPE,
+                              RECIPE_RUNS, WEIGHTS)
 
 
 def model_choices(dataset, advanced=False):
     if dataset == RESEARCH:
         return (*MAIN, *BASE, *MEMBERS) if advanced else MAIN
-    return OCT2006 if advanced else MAIN_2006
+    return (*MAIN_2006, *OCT2006) if advanced else MAIN_2006
 
 
 def horizons(dataset, run, cfg):
@@ -24,7 +24,7 @@ def horizons(dataset, run, cfg):
 
 
 def manifest(run):
-    if run not in (*BASE, *RECIPE_RUNS, ENSEMBLE, *OCT2006):
+    if run not in (*BASE, *RECIPE_RUNS, ENSEMBLE, *OCT2006, *ENS_2006):
         raise Unavailable("No verified inference recipe for this model.")
     path = LOGS / f"{run}_metrics.json"
     if not path.is_file():
@@ -33,6 +33,11 @@ def manifest(run):
 
 
 def members(run):
+    if run in ENS_2006:
+        names = tuple(manifest(run).get("runs", []))
+        if names != tuple(r for r in OCT2006 if r.startswith(run.split("_")[0] + "_")):
+            raise Unavailable("Ensemble requires its recorded s0, s1 and s2 members.")
+        return names
     if run != ENSEMBLE:
         return (run,)
     names = tuple(manifest(run).get("runs", []))
@@ -68,14 +73,15 @@ def availability(dataset, run, cfg):
 def availability_2006(run, cfg):
     """Models trained on the assignment's October 2006 data: flow and time of day only."""
     try:
-        if run not in OCT2006:
+        if run not in (*OCT2006, *ENS_2006):
             raise Unavailable("No October 2006 checkpoint for this model.")
         artifact(cfg[TRAFFIC_KEYS[ASSIGNMENT]])
-        args = manifest(run).get("args", {})
-        if args.get("dataset") != "oct2006" or args.get("features") != "base" or args.get("in_steps", 12) != 12:
-            raise Unavailable(f"Unsupported checkpoint recipe: {run}")
-        if not (WEIGHTS / f"{run}.pt").is_file():
-            raise Unavailable(f"Missing checkpoint: {run}.pt")
+        for member in members(run):
+            args = manifest(member).get("args", {})
+            if args.get("dataset") != "oct2006" or args.get("features") != "base" or args.get("in_steps", 12) != 12:
+                raise Unavailable(f"Unsupported checkpoint recipe: {member}")
+            if not (WEIGHTS / f"{member}.pt").is_file():
+                raise Unavailable(f"Missing checkpoint: {member}.pt")
     except (OSError, ValueError) as exc:
         return str(exc)
     return ""

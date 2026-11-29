@@ -37,5 +37,7 @@
     ]
   },
   "google_maps_api_key": "",
-  "flow_per_approach": true
+  "flow_per_approach": true,
+  "search_algorithm": "AS",
+  "street_map": true
 }

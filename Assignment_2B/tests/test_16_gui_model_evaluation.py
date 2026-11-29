@@ -4,6 +4,7 @@ from streamlit.dataframe_util import convert_arrow_bytes_to_pandas_df
 
 def test_recorded_table_charts_and_missing_evidence(ui):
     app, calls = ui
+    app.selectbox(key="dataset").set_value("research_2014_2026").run()   # default dataset is October 2006
     app.radio(key="page").set_value("Model Evaluation").run()
     next(w for w in app.selectbox if w.label == "Metric").set_value("RMSE").run()
     next(w for w in app.selectbox if w.label.startswith("Evaluation horizon")).set_value(45).run()

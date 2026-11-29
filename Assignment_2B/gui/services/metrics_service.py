@@ -19,7 +19,8 @@ MAIN = (LSTM_BEST, GRU_BEST, ENSEMBLE)           # the three assignment models: 
 BASE = ("lstm", "gru", "gwn", "staeformer", "stgcn", "agcrn", "mtgnn", "stid")   # flow + time of day only
 # the same three models trained on the assignment's October 2006 data (research/train.py --dataset oct2006)
 OCT2006 = tuple(f"{m}_oct2006_s{i}" for i in range(3) for m in ("lstm", "gru", "staeformer"))
-MAIN_2006 = OCT2006[:3]                          # seed 0 of each
+ENS_2006 = tuple(f"{m}_oct2006_ens3" for m in ("lstm", "gru", "staeformer"))   # research/ensemble.py of the 3 seeds
+MAIN_2006 = ENS_2006
 LABELS = {LSTM_BEST: "LSTM", GRU_BEST: "GRU", ENSEMBLE: "STAEformer (3-seed ensemble)",
           "lstm": "LSTM (flow + time only)", "gru": "GRU (flow + time only)", "gwn": "Graph WaveNet",
           "staeformer": "STAEformer (flow + time only)"}
@@ -29,6 +30,9 @@ def label(run):
     if run in OCT2006:
         kind, _, seed = run.split("_")
         return f"{LABELS.get(kind, kind.upper()).split(' (')[0]} · seed {seed[1:]}"
+    if run in ENS_2006:
+        kind = run.split("_")[0]
+        return f"{LABELS.get(kind, kind.upper()).split(' (')[0]} (3-seed ensemble)"
     return LABELS.get(run, run.upper() if run in BASE else run)
 
 

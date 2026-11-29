@@ -67,10 +67,20 @@ def _path_layer(rows, color, width):
                      width_min_pixels=width, width_max_pixels=width, joint_rounded=True, cap_rounded=True, pickable=True)
 
 
-def build_deck(sites, o, d, routes, selected=0, basemap=True):
+def build_deck(sites, o, d, routes, selected=0, basemap=True, speeds=None):
     """Google Maps style: selected route in blue with a darker edge, alternatives in grey with a time bubble,
-    origin A (green) and destination B (red). Every layer carries a `label` column for the tooltip."""
+    origin A (green) and destination B (red). Every layer carries a `label` column for the tooltip.
+    speeds (site -> (predicted km/h into the site, veh/h)) colours the sites green / amber / red like a traffic map,
+    relative to the fastest speed in the data (the speed limit)."""
     sites = sites.assign(label=sites.site_id.astype(str) + " " + sites["name"])
+    if speeds:
+        top = max(v for v, _ in speeds.values())
+        kmh = sites.site_id.map(lambda s: speeds.get(s, (top, 0))[0])
+        veh = sites.site_id.map(lambda s: speeds.get(s, (top, 0))[1])
+        sites["fill"] = [GREEN if x >= 0.9 * top else [245, 166, 35] if x >= 0.75 * top else RED for x in kmh]
+        sites["label"] = sites.label + [f" · {v:.0f} veh/h → {x:.0f} km/h" for x, v in zip(kmh, veh)]
+    else:
+        sites["fill"] = [GREY] * len(sites)
     od = sites[sites.site_id.isin([o, d])].copy()
     od["tag"] = od.site_id.map({o: "A/B"} if o == d else {o: "A", d: "B"})
     od["color"] = od.site_id.map({o: GREEN, d: RED})
@@ -81,8 +91,9 @@ def build_deck(sites, o, d, routes, selected=0, basemap=True):
     alt = pd.DataFrame([r for r in rows if r["route"] != selected], columns=cols)
     sel = pd.DataFrame([r for r in rows if r["route"] == selected], columns=cols)
     layers = [
-        pdk.Layer("ScatterplotLayer", sites, get_position="[lon, lat]", get_radius=40, radius_min_pixels=4,
-                  get_fill_color=GREY, stroked=True, get_line_color=WHITE, line_width_min_pixels=1, pickable=True),
+        pdk.Layer("ScatterplotLayer", sites, get_position="[lon, lat]", get_radius=55 if speeds else 40,
+                  radius_min_pixels=6 if speeds else 4, get_fill_color="fill", stroked=True, get_line_color=WHITE,
+                  line_width_min_pixels=1, pickable=True),
         _path_layer(alt, WHITE, 9), _path_layer(alt, GREY, 6),
         _path_layer(sel, DARK_BLUE, 11), _path_layer(sel, BLUE, 8),
         pdk.Layer("TextLayer", alt, get_position="[lon, lat]", get_text="time", get_size=14, get_color=[60, 64, 67],

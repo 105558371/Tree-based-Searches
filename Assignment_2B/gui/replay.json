@@ -1,5 +1,5 @@
 {
-  "dataset": "research_2014_2026",
+  "dataset": "assignment_2006",
   "model": "staeformer_ext-lag-wk4-diff-roll-cyc-event_final_ens3",
   "time": "08:00",
   "presets": {
@@ -19,5 +19,8 @@
   "traffic_oct2006": [
     "../research/cache/traffic_oct2006.npz",
     "cache/traffic_oct2006.npz"
-  ]
+  ],
+  "model_assignment_2006": "staeformer_oct2006_ens3",
+  "date_research_2014_2026": "2025-03-04",
+  "date_assignment_2006": "2006-10-26"
 }

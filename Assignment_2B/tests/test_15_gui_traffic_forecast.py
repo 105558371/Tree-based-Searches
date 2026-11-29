@@ -5,6 +5,7 @@ from streamlit.dataframe_util import convert_arrow_bytes_to_pandas_df
 
 def test_horizon_site_switch_and_unavailable(ui):
     app, calls = ui
+    app.selectbox(key="dataset").set_value("research_2014_2026").run()   # default dataset is October 2006
     app.radio(key="page").set_value("Traffic Forecast").run()
     app.selectbox(key="model_research_2014_2026").set_value(metrics.GRU_BEST).run()
     app.button[0].click().run()

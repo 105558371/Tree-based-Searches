@@ -25,12 +25,21 @@ streamlit run gui/app.py                              # opens http://localhost:8
 ```
 
 Trained weights for every model in the tables below are committed in `outputs/weights/research/`, so the GUI
-works without training. In the GUI choose the dataset, origin and destination SCATS sites, date and time
-(or a quick preset: 03:00, 08:00, 17:00), the model and the number of routes (1-5), then **Find Routes**.
-The other two pages show the forecast map for any time and the recorded evaluation of every model.
+works without training. The GUI has three pages:
 
-Defaults (origin 2000, destination 3002, 5 routes, 60 km/h, 30 s per intersection, which model and time) are in
-`gui/config.json` and `gui/replay.json`.
+- **Route Guidance** (sidebar inputs): dataset (October 2006 or 2014-2026), origin and destination SCATS sites
+  (with intersection names), date and time (presets 03:00 / 08:00 / 17:00), prediction model (LSTM, GRU,
+  STAEformer), the Part A search algorithm (A*, uniform-cost, greedy best-first, BFS, DFS, IDA*), the number of
+  routes (1-5), and travel-time settings (speed limit, delay per intersection, flow per approach). **Find Routes**
+  shows up to five routes on the map with their travel time and distance, a table of every route's path, the
+  travel time of each road, and the sites coloured by predicted speed. Other models can be compared side by side.
+- **Traffic Forecast:** the predicted flow at all 40 sites for any held-out time, and one site's history and
+  next four predictions against what was observed.
+- **Model Evaluation:** the recorded test MAE / RMSE / MAPE of every model by horizon, charts, training curves,
+  and predicted vs actual for a sample time.
+
+Defaults (dataset, origin 2000, destination 3002, 5 routes, A*, 60 km/h, 30 s, model and time) are read from
+`gui/config.json` and `gui/replay.json`; **Save these settings as defaults** in the sidebar writes them back.
 
 ## Folder structure
 
@@ -89,9 +98,9 @@ were also compared (`research/README.md`, `research/EXPERIMENTS.md`).
 
 | Model | MAE | 15 / 30 / 45 / 60 min | RMSE | MAPE | Parameters |
 |---|---|---|---|---|---|
-| **STAEformer** | **25.73 ± 0.60** | 24.46 / 24.59 / 26.03 / 27.83 | 40.05 | 12.25% | 842k |
-| LSTM | 33.45 ± 0.33 | 26.83 / 31.38 / 35.61 / 39.96 | 51.30 | 16.12% | 17.7k |
-| GRU | 35.09 ± 1.25 | 27.17 / 32.37 / 37.68 / 43.15 | 53.77 | 16.40% | 13.3k |
+| **STAEformer** | **25.73 ± 0.60** (3-seed ensemble 24.86) | 24.46 / 24.59 / 26.03 / 27.83 | 40.05 | 12.25% | 842k |
+| LSTM | 33.45 ± 0.33 (ensemble 32.96) | 26.83 / 31.38 / 35.61 / 39.96 | 51.30 | 16.12% | 17.7k |
+| GRU | 35.09 ± 1.25 (ensemble 34.23) | 27.17 / 32.37 / 37.68 / 43.15 | 53.77 | 16.40% | 13.3k |
 | Same slot last week (no model) | 34.94 | | | | |
 | Last value (no model) | 55.71 | | | | |
 
@@ -121,8 +130,11 @@ statistics, cyclical time and MCG/Australian Open events. The full story is in `
   every road the same 32 km/h whatever the prediction. Dividing by the site's number of approaches (from the 2006
   data) keeps 84-92% of daytime flows on the part of the curve where flow sets the speed. Set
   `"flow_per_approach": false` in `gui/config.json` to use site totals.
-- **Top-k:** Yen's k-shortest simple paths; every shortest-path call is the unmodified Part A uniform-cost search
-  (`gui/services/routing_service.py`).
+- **Top-k:** Yen's k-shortest simple paths; every shortest-path call is one of the unmodified Part A tree searches
+  (`Assignment_2A/src/algos.py`, chosen in the GUI; default A*). Site positions are given to the searches in
+  "seconds at the speed limit", so the straight-line heuristic is a lower bound on travel time and A* still returns
+  the fastest route (the same as uniform-cost search). On 2000 -> 3002 at 08:00: A* and UCS 11.3 min (4 roads),
+  greedy best-first also 11.3 min, BFS and IDA* 16.0 min (fewest roads, 3), DFS 25.2 min.
 
 ## 5. Tests
 
