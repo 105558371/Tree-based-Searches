@@ -275,7 +275,7 @@ if __name__ == "__main__":
         # Support Streamlit launched from either the repository root or gui/.
         sys.path.insert(0, str(DIR.resolve().parents[1]))
         try:
-            from replay_ui import render
+            from ui import render
         finally:
             sys.path.pop(0)
         render()

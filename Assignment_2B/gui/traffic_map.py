@@ -90,8 +90,9 @@ def map_data(sites, origin=None, destination=None, routes=(), selected=0, links=
                       "dots": max(1, min(8, round(on_road * DOTS_PER_VEHICLE))),
                       "colour": speed_colour(link["kmh"], speed_limit), "label": link["label"]})
     shown = list(routes) + ([shortest] if shortest else [])
-    pts = ([point(origin), point(destination)] if origin is not None else []) + [c for r in shown for c in r["coords"]]
-    if not shown:
+    ends = [e for e in (origin, destination) if e is not None]
+    pts = [point(e) for e in ends] + [c for r in shown for c in r["coords"]]
+    if not shown:                       # nothing to fit yet: the whole network
         pts = sites[["lon", "lat"]].values.tolist()
     spots = label_spots([r["coords"] for r in routes], selected) if routes else {}
     lons, lats = [p[0] for p in pts], [p[1] for p in pts]
@@ -104,8 +105,9 @@ def map_data(sites, origin=None, destination=None, routes=(), selected=0, links=
         "sites": [{"site": int(s), "position": point(s), "flow": (round(float(site_flows[s]), 1) if site_flows else None),
                    "label": f"{s} · {n}" + (f"\n{site_flows[s]:.0f} vehicles / 15 min predicted" if site_flows else "")}
                   for s, n in zip(sites.site_id, sites["name"])],
-        "ends": ([{"position": point(origin), "tag": "A" if origin != destination else "A/B", "colour": GREEN},
-                  {"position": point(destination), "tag": "B", "colour": RED}] if origin is not None else []),
+        "ends": ([{"position": point(origin), "tag": "A" if origin != destination else "A/B", "colour": GREEN}]
+                 if origin is not None else []) + ([{"position": point(destination), "tag": "B", "colour": RED}]
+                                                   if destination is not None and destination != origin else []),
         "focus": ({"site": int(focus), "position": point(focus), "tag": str(focus)} if focus is not None else None),
         "routes": [{"path": r["coords"], "route": i, "time": f"{r['minutes']:.1f} min", "spot": spots[i],
                     "label": f"Route {i + 1}: {r['minutes']:.1f} min, {r['km']:.2f} km"} for i, r in enumerate(routes)],
@@ -143,29 +145,26 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8">
 </style></head><body>
 <div id="map">
  <div id="controls" class="panel">
-  <button id="play">&#10073;&#10073; Pause traffic</button>
-  <label>Speed-up <input id="rate" type="range" min="10" max="150" value="60" style="width:90px;vertical-align:middle"></label>
-  <label><input id="show-traffic" type="checkbox" checked> Traffic</label>
-  <label id="routes-toggle"><input id="show-routes" type="checkbox" checked> Other routes</label>
+  <button id="play">&#10073;&#10073; Pause cars</button>
  </div>
  <div class="credit">Basemap &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors</div>
  <div id="legend" class="panel">
-  <div id="legend-traffic"><b>Predicted traffic</b> (moving dots, both directions, each on its own side)<br>
-  more dots = more cars &middot; faster dots = faster traffic<br>
+  <div id="legend-traffic"><b>Predicted traffic</b> &middot; dots are cars<br>
   <span class="sw" style="background:#34a853"></span>free-flowing
   <span class="sw" style="background:#f5a623"></span>busy
   <span class="sw" style="background:#ea4335"></span>slow</div>
   <div id="legend-routes"><span class="sw" style="background:#4285f4;height:9px"></span>your route
-  <span class="sw" style="background:#9aa0a6;height:9px"></span>other options<br>
-  <span class="sw" style="background:repeating-linear-gradient(90deg,#8e24aa 0 6px,transparent 6px 10px)"></span>shortest distance (no traffic)</div>
-  <div id="legend-sites">White dots = SCATS intersections (hover for names)</div>
+  <span class="sw" style="background:#9aa0a6;height:9px"></span>other options</div>
+  <div id="legend-shortest"><span class="sw" style="background:repeating-linear-gradient(90deg,#8e24aa 0 6px,transparent 6px 10px)"></span>shortest distance</div>
+  <div id="legend-sites">White dots are intersections: hover for names</div>
  </div>
 </div>
 <script id="tbrgs-data" type="application/json">__DATA__</script>
 <script>
 const D = JSON.parse(document.getElementById('tbrgs-data').textContent);
 const hide = id => { document.getElementById(id).style.display = 'none'; };
-if (!D.routes.length) { hide('routes-toggle'); hide('legend-routes'); }
+if (!D.routes.length) hide('legend-routes');
+if (!D.shortest) hide('legend-shortest');
 if (!D.lanes.length) { hide('controls'); hide('legend-traffic'); } else { hide('legend-sites'); }
 const BLUE = [66, 133, 244], DARK = [26, 86, 196];
 let playing = !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches), clock = 0, last = null;
@@ -231,17 +230,15 @@ const base = D.basemap.map((url, i) => new deck.TileLayer({id: 'base-' + i, data
 const map = new deck.Deck({parent: document.getElementById('map'), initialViewState: D.view, controller: true,
   layers: base.concat(layers, [dotLayer()], labels), getTooltip: tooltip});
 function frame(now) {
-  if (last !== null && playing) clock += (now - last) / 1000 * Number(document.getElementById('rate').value);
+  if (last !== null && playing) clock += (now - last) / 1000 * 60;     // 60x real time
   last = now;
   map.setProps({layers: base.concat(layers, [dotLayer()], labels)});
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 const play = document.getElementById('play');
-play.innerHTML = playing ? '&#10073;&#10073; Pause traffic' : '&#9654; Play traffic';
-play.onclick = () => { playing = !playing; play.innerHTML = playing ? '&#10073;&#10073; Pause traffic' : '&#9654; Play traffic'; };
-document.getElementById('show-traffic').onchange = e => { showTraffic = e.target.checked; };
-document.getElementById('show-routes').onchange = e => { showRoutes = e.target.checked; layers = staticLayers(showRoutes); labels = topLayers(showRoutes); };
+play.innerHTML = playing ? '&#10073;&#10073; Pause cars' : '&#9654; Play cars';
+play.onclick = () => { playing = !playing; play.innerHTML = playing ? '&#10073;&#10073; Pause cars' : '&#9654; Play cars'; };
 </script></body></html>"""
 
 
@@ -297,8 +294,8 @@ SEARCH_PAGE = """<!doctype html><html><head><meta charset="utf-8">
    <option value="25">25</option><option value="80">80</option></select> steps/s</label>
  </div>
  <div id="legend" class="panel">
-  <span class="dot" style="background:#ff8f00"></span>expanded (number = order)<br>
-  <span class="dot" style="border:3px solid #6a1b9a;width:7px;height:7px"></span>expanding now<br>
+  <span class="dot" style="background:#ff8f00"></span>explored (number = order)<br>
+  <span class="dot" style="border:3px solid #6a1b9a;width:7px;height:7px"></span>exploring now<br>
   <span class="dot" style="background:#ffcc80;border-radius:2px;height:4px"></span>roads it looked at<br>
   <span class="dot" style="background:#1a73e8;border-radius:2px;height:5px"></span>path it returns
  </div>
@@ -346,14 +343,14 @@ function layers(k) {
   ]);
 }
 function status(k) {
-  if (k === 0) return '<b>' + D.algorithm + '</b> starts at A. Press Play, or step through it, to watch which intersections it ' +
-    'expands (looks at the roads leaving them) and in what order. It only knows road lengths, no traffic.';
+  if (k === 0) return '<b>' + D.algorithm + '</b> starts at A and explores the map one intersection at a time ' +
+    '(it only knows road lengths, no traffic).';
   if (k <= N) { const s = D.steps[k - 1];
-    return 'Step <b>' + k + '</b> of ' + N + ': expanding <b>' + name(s.site) + '</b>, looking at ' + s.children.length +
-      ' road' + (s.children.length === 1 ? '' : 's') + ' to ' + s.children.join(', '); }
+    return 'Step <b>' + k + '</b> of ' + N + ': exploring <b>' + name(s.site) + '</b> and the ' + s.children.length +
+      ' road' + (s.children.length === 1 ? '' : 's') + ' leaving it'; }
   if (!D.path.length) return 'No path found.';
-  return '<b>Path found</b> after ' + N + ' expansions' + (D.truncated ? ' (replay shows the first ' + N + ')' : '') + ' and ' +
-    D.created + ' search nodes: ' + D.path.join(' &rarr; ') + ' &middot; <b>' + D.distance.toFixed(2) + ' km</b>';
+  return '<b>Found it:</b> ' + D.path.join(' &rarr; ') + ' &middot; <b>' + D.distance.toFixed(2) + ' km</b> after exploring ' +
+    N + ' intersections' + (D.truncated ? ' (the replay shows the first ' + N + ')' : '');
 }
 const map = new deck.Deck({parent: document.getElementById('map'), initialViewState: D.view, controller: true,
   layers: layers(0), getTooltip: ({object}) => object && (object.label || null)});
@@ -379,4 +376,5 @@ document.getElementById('back').onclick = () => { stop(); show(k - 1); };
 document.getElementById('restart').onclick = () => { stop(); show(0); };
 slider.oninput = () => { stop(); show(Number(slider.value)); };
 show(0);
+if (!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) setTimeout(play, 800);   // starts by itself
 </script></body></html>"""

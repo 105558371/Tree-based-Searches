@@ -1,27 +1,20 @@
-from traffic_map import read_data
+"""TC15: the traffic view. Changing the time re-predicts once and redraws the traffic: at 17:00 the fixture's
+traffic is at 2200 and 3002; the intersections carry the predicted counts and the slowest roads are listed."""
 from services import metrics_service as metrics
-from streamlit.dataframe_util import convert_arrow_bytes_to_pandas_df
+from gui_helpers import maps, text
 
 
-def test_horizon_site_switch_and_unavailable(ui):
+def test_traffic_at_chosen_time(ui):
     app, calls = ui
-    app.radio(key="page").set_value("Traffic Forecast").run()
-    app.selectbox(key="model_research_2014_2026").set_value(metrics.GRU_BEST).run()
-    app.button[0].click().run()
-    assert not app.exception and len(calls) == 1
-    app.selectbox(key="site_research_2014_2026").set_value(2100).run()
-    next(w for w in app.selectbox if w.label == "Horizon (minutes)").set_value(45).run()
-    assert len(calls) == 1 and app.metric[0].value == "585.0"
-    shown = read_data(app.get("iframe")[0].proto.srcdoc)          # the animated traffic map
-    assert next(s for s in shown["sites"] if s["site"] == 2100)["flow"] == 585 and shown["focus"]["site"] == 2100
-    into = next(l for l in shown["lanes"] if (l["a"], l["b"]) == (2000, 2100))
-    assert into["colour"] == [234, 67, 53] and into["kmh"] < 40    # 585/15 min = 2340 veh/h: past capacity, slow
-    assert any("Moderate" in c.value and "vehicles/15 min/site" in c.value for c in app.caption)
-    assert list(app.dataframe[0].value.Predicted) == [385, 485, 585, 685]
-    chart = app.get("vega_lite_chart")[0].proto
-    frame = convert_arrow_bytes_to_pandas_df(chart.datasets[0].data.data)
-    assert 585 in frame.select_dtypes("number").to_numpy()
-    app.selectbox(key="model_research_2014_2026").set_value(metrics.ENSEMBLE).run()
-    assert app.button[0].disabled and not app.metric and not app.get("iframe")
-    assert next(w for w in app.selectbox if w.label == "Horizon (minutes)").disabled
-    assert not app.exception
+    app.selectbox(key="model").set_value(metrics.GRU_BEST).run()
+    app.select_slider(key="clock").set_value("17:00").run()
+    assert calls[-1][0] == metrics.GRU_BEST and calls[-1][1].hour == 17 and not app.exception
+    shown = maps(app, "fastest")[0]
+    flows = {s["site"]: s["flow"] for s in shown["sites"]}
+    assert flows == {2000: 10, 2100: 10, 2200: 385, 3002: 385}          # GRU fixture = LSTM + 10
+    lanes = {(l["a"], l["b"]): l for l in shown["lanes"]}
+    assert lanes[2000, 2200]["kmh"] < lanes[2000, 2100]["kmh"]          # the road into busy 2200 is slower
+    assert "Slowest roads right now" in text(app) and "Traffic at 17:00" in text(app)
+    before = len(calls)
+    app.selectbox(key="from").set_value(2000).run()                     # choosing A does not re-predict
+    assert len(calls) == before

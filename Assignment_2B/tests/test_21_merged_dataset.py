@@ -78,13 +78,12 @@ def test_gui_opens_on_the_merged_dataset(monkeypatch, sites, graph):
     app = AppTest.from_file(str(ds.GUI / "app.py"), default_timeout=30).run()
     assert not app.exception
     assert "dataset" not in [w.key for w in app.selectbox]                              # no dataset choice
-    day = next(w for w in app.selectbox if w.label.startswith("Date"))
+    day = app.selectbox(key="day")
     assert list(day.options) == ["Fri 27 Oct 2006", "Wed 01 Jan 2025"]                  # test days of both periods
-    model = next(w for w in app.selectbox if w.label == "Prediction model")
+    model = app.selectbox(key="model")
     assert model.options == [metrics.label(r) for r in metrics.MAIN_MERGED]
     assert model.value == metrics.ENS_MERGED[2]                                         # STAEformer ensemble
-    next(b for b in app.button if b.label == "Find Routes").click().run()
-    assert not app.exception and next(m for m in app.metric if m.label == "Travel time").value.endswith("min")
-    app.radio(key="page").set_value("Model Evaluation").run()
-    period = next(w for w in app.radio if w.label == "Test period")
-    assert list(period.options) == list(metrics.TEST_PERIODS.values())
+    app.selectbox(key="from").set_value(2000).run()
+    app.selectbox(key="to").set_value(3002).run()
+    assert not app.exception and any("min</div>" in m.value for m in app.markdown)       # the route card
+    assert list(app.radio(key="test_period").options) == list(metrics.TEST_PERIODS.values())

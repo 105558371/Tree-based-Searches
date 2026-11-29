@@ -206,34 +206,29 @@ distance for 401 trips at 08:00 (26%) and 390 at 17:00. Largest differences:
 
 ## 6b. The GUI (screenshots in `docs/gui_screenshots/`)
 
-- **Route Guidance** shows the two halves of the system apart, then together, in three tabs:
-  ① **Search only**: the Assignment A search on road length alone (no traffic), replayed step by step (which
-  intersections it expands, in order, the roads it looks at, the path it returns), with all six methods compared
-  on the trip. For 2000 -> 3002: A* expands 15 intersections (132 search nodes), uniform-cost 728 (6,560), greedy
-  best-first 4 (35), BFS 592 (5,137), DFS 7 (68), IDA* 78 (680); A* and UCS return the shortest path (8.10 km,
-  4 roads), BFS and IDA* the fewest roads (11.10 km, 3), DFS a 24.04 km path, greedy best-first 8.10 km here.
-  ② **Traffic only**: the model's prediction on the animated map (below), with the slowest roads.
-  ③ **Fastest route**: the search on predicted travel times.
-  The sidebar asks three plain questions (where, when and which prediction, which Assignment A search). The
-  **animated traffic map** shows every road as two lanes, one per direction, each
-  on its left-hand side, coloured by the speed the predicted traffic allows (green free-flowing, amber busy, red
-  slow), with moving dots for the predicted vehicles: more dots = more vehicles, faster dots = faster traffic (a
-  lane holds flow x length / speed vehicles, one dot per 10). The routes lie on top (blue = chosen, grey =
-  alternatives) and the **shortest route by distance**, what the Part A search finds without traffic, is a dashed
-  purple line. Next to the map: travel time, distance, **delay from traffic** (vs the same route on empty roads),
-  and one sentence comparing the fastest route with the shortest one; below it, turn-by-turn directions with each
-  road's speed in words. Tables and formulas are in expanders, with a "How does TBRGS choose a route?" explainer.
-- **Traffic Forecast:** the same animated map for any test time and horizon (15-60 min), the chosen site ringed,
-  and that site's observed history with the four predictions.
-- **Model Evaluation:** MAE / RMSE / MAPE by horizon for either test period, merged models next to the one-period
-  models, charts, training curves and a sample prediction.
-- Point to make in the report: the Assignment A searches find the **shortest** path on a static graph; TBRGS gives
-  them travel times from the **predicted traffic**, so the same searches return the **fastest** route for the
-  departure time, and the GUI shows both side by side.
+Built for someone who has never heard of SCATS: three tabs, plain words, technical settings tucked away.
+
+- **🚗 Fastest route:** open it and the map already shows the traffic predicted for the chosen day and time: each
+  road as two lanes (one per direction), coloured green / orange / red by the speed the predicted traffic allows,
+  with moving dots for the cars (a lane holds flow x length / speed cars, one dot per 10). Pick A and B: the fastest
+  route is drawn on the same map with the travel time, arrival time and distance, up to four alternatives, how
+  much the traffic adds, and how much longer the shortest road path would take when it differs (e.g. 970 -> 2825
+  at 08:00: 14.5 min on 11.86 km instead of 17.7 min on the 11.21 km shortest path).
+- **🔍 Shortest-path search:** the Assignment A part on its own, without traffic. Pick A, B and a method; the map
+  replays the search step by step (intersections explored, numbered in order; roads looked at; path returned),
+  and a table compares all six methods. For 2000 -> 3002: A* explores 15 intersections (132 search nodes),
+  uniform-cost 728 (6,560), greedy best-first 4 (35), BFS 592 (5,137), DFS 7 (68), IDA* 78 (680); A* and UCS
+  return the shortest path (8.10 km, 4 roads), BFS and IDA* the fewest roads (11.10 km, 3), DFS 24.04 km.
+- **📊 Model accuracy:** average test error per model and horizon, for either test period.
+- **⚙️ Settings:** model, number of routes, routing method, speed limit, intersection delay, which traffic slows a
+  road, per-road counting; saved to the configuration files.
+- Point to make in the report: Assignment A finds the **shortest** path on a fixed map (tab 2). TBRGS gives the same
+  searches travel times from the **predicted traffic**, so they return the **fastest** route for the departure
+  time (tab 1).
 
 ## 7. Testing
 
-`tests/README.md` has the full table: 39 pytest checks in 23 scenario files, all passed, plus the
+`tests/README.md` has the full table: 40 pytest checks in 24 scenario files, all passed, plus the
 prototype's 18 cases and the Part A runner's 182 checks. Groups: data validation and processing (TC01, TC17,
 TC21), forecast windows and model inference against the training code (TC02-TC05, TC18, TC22), evaluation
 display (TC06), travel time and routing (TC07-TC13, TC19, TC20, real road graph in TC11), GUI pages driven

@@ -26,42 +26,28 @@ streamlit run gui/app.py                              # opens http://localhost:8
 ```
 
 Trained weights for every model in the tables below are committed in `outputs/weights/research/`, so the GUI
-works without training. The GUI has three pages:
+works without training. The GUI (`gui/ui.py`, maps in `gui/traffic_map.py`) has three tabs:
 
-- **Route Guidance** (sidebar inputs): origin and destination SCATS sites (with intersection names), date
-  (any held-out test day: 26-31 Oct 2006 or Jan 2025 - Nov 2026) and time (presets 03:00 / 08:00 / 17:00),
-  prediction model (LSTM, GRU, STAEformer), the Part A search algorithm (A*, uniform-cost, greedy best-first, BFS, DFS, IDA*), the number of
-  routes (1-5), and travel-time settings (speed limit, delay per intersection, which site's flow sets a road's time:
-  end site B, start site A or the average of both, and flow per approach). **Find Routes** shows three tabs,
-  so that the search and the prediction can be seen apart and then together:
-  - **① Search only (Assignment A, no traffic):** the chosen Part A search run on road length alone, replayed step
-    by step on the map (play / pause / step / speed): the intersections it expands, numbered in order, the roads it
-    looks at, and the path it returns; then all six methods compared on the trip (path, length, intersections
-    expanded, search nodes created, time). The expansions are recorded through the road graph the search reads
-    (`routing_service.search_trace`); the Part A code is unchanged.
-  - **② Traffic only (model):** the prediction on its own, as below, plus the slowest roads at that time.
-  - **③ Fastest route (search + traffic):** the same search on predicted travel times; the routes on the map
-    (described below) with the shortest-distance route from tab ① for comparison.
+- **🚗 Fastest route.** Pick a day (a held-out test day: 26-31 Oct 2006 or Jan 2025 - Nov 2026) and a time. The map
+  shows the traffic the model predicts for that time: every road is two lanes, one per direction (each on its
+  left-hand side), coloured by the speed that traffic allows (green free-flowing, orange busy, red slow), with
+  moving dots for the cars (more dots = more cars). The panel beside it lists the slowest roads. Choose **From (A)**
+  and **To (B)** and the fastest route appears on the same map, with its travel time, arrival time, distance, up
+  to four alternatives, how much the traffic adds, and (when it differs) how much longer the shortest road path
+  would take. Turn-by-turn directions and the calculation are in expanders.
+- **🔍 Shortest-path search.** No traffic: pick A, B and one of the six Assignment A methods (A*, uniform-cost,
+  greedy best-first, breadth-first, depth-first, IDA*) and watch it find the shortest path by distance, step by
+  step (it starts by itself; pause, step back and forth, change speed): the intersections it explores, numbered in
+  order, the roads it looks at, and the path it returns. All six methods are compared on the trip. The steps are
+  recorded through the road graph the search reads (`routing_service.search_trace`); the Part A code is unchanged.
+- **📊 Model accuracy.** Average test error of LSTM, GRU and STAEformer by horizon for either test period, and
+  how they compare with the same models trained on one period only.
 
-  The maps:
-  - an **animated traffic map** (tab ②) (`gui/traffic_map.py`, deck.gl): every road drawn as two lanes, one per direction
-    (each on its left-hand side), coloured by the speed the predicted traffic allows (green free-flowing, amber busy,
-    red slow), with moving dots for the predicted vehicles (more dots = more vehicles, faster dots = faster
-    traffic); pause, speed-up and layer toggles; hover a road for its vehicles/h, speed and time;
-  - the up to five routes (tab ③; blue = chosen, grey = alternatives, with their times), and as a dashed purple line
-    the **shortest route by distance**, i.e. what the Assignment A search finds without traffic, with a plain
-    sentence saying how much longer it would take in the predicted traffic (or that it is also the fastest);
-  - travel time, distance, the **delay from traffic** (vs the same route on empty roads), turn-by-turn directions
-    with each road's speed in words, a "How does TBRGS choose a route?" explainer, and the tables (all routes,
-    travel time of each road) in expanders. Other models can be compared side by side.
-- **Traffic Forecast:** the same animated map for any held-out time and horizon (15-60 min ahead), the chosen
-  site ringed, and that site's history and next four predictions against what was observed.
-- **Model Evaluation:** the recorded test MAE / RMSE / MAPE of every model by horizon for either test period
-  (26-31 Oct 2006, 2025-2026, or both), next to the same models trained on one period's data only, with charts,
-  training curves, and predicted vs actual for a sample time.
-
-Defaults (origin 2000, destination 3002, 5 routes, A*, 60 km/h, 30 s, model, date and time) are read from
-`gui/config.json` and `gui/replay.json`; **Save these settings as defaults** in the sidebar writes them back.
+**⚙️ Settings** (collapsed, on the first tab): prediction model, number of routes (1-5), the Assignment A method
+used for routing (default A*), speed limit, delay per intersection, which traffic slows a road (end site B, start
+site A or both), and counting traffic per road into an intersection. Defaults come from `gui/config.json` and
+`gui/replay.json`; **Save these settings as defaults** writes them back. The maps load deck.gl and the Esri basemap
+from the internet.
 
 ## Folder structure
 
@@ -70,9 +56,9 @@ Assignment_2B/
 ├── data/          provided 2006 data -> site totals (make_oct2006.py), 2014-2026 VicRoads data (filter_sites.py, make_site_totals.py)
 ├── research/      prepare_data.py (gaps, scaling, distance graph), train.py (all models), feature code, experiment log
 ├── core/          travel_time.py (flow -> speed -> time), coordinate correction (coords_mapping.py, sites_aligned.json)
-├── gui/           app.py (Streamlit GUI), services/ (data, models, routing, metrics), config.json, replay.json
+├── gui/           app.py -> ui.py (Streamlit GUI), traffic_map.py (maps), services/ (data, models, routing, metrics), config.json, replay.json
 │                  tbrgs/ + train.py: the first prototype (LSTM/GRU/CNN on 2006 approach averages), `streamlit run gui/app.py -- --prototype`
-├── tests/         23 pytest scenario files (39 checks) and the test report (tests/README.md)
+├── tests/         24 pytest scenario files (40 checks) and the test report (tests/README.md)
 ├── outputs/       weights/research/*.pt and logs/research/*_metrics.json for every trained model
 └── docs/          report material, insights, Part C notes
 ```
@@ -187,10 +173,10 @@ compared on 2014-2026 (`research/EXPERIMENTS.md`). More tables: `docs/report_mat
 ## 5. Tests
 
 ```bash
-python -m pytest Assignment_2B/tests -q        # from the repository root: 39 checks in 23 scenario files
+python -m pytest Assignment_2B/tests -q        # from the repository root: 40 checks in 24 scenario files
 ```
 
-Results and the scenario table are in `tests/README.md` (39/39 passed, plus the prototype's 18 cases and the
+Results and the scenario table are in `tests/README.md` (40/40 passed, plus the prototype's 18 cases and the
 Part A runner's 182 checks).
 
 ## Known limitations

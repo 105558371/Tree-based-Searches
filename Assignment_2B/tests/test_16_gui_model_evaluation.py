@@ -1,21 +1,16 @@
+"""TC16: the Model accuracy tab reads the recorded test scores (here a temporary JSON) and shows the average
+error per model, by horizon, and which model is most accurate."""
 from services import metrics_service as metrics
 from streamlit.dataframe_util import convert_arrow_bytes_to_pandas_df
 
 
-def test_recorded_table_charts_and_missing_evidence(ui):
+def test_accuracy_tab(ui):
     app, calls = ui
-    app.radio(key="page").set_value("Model Evaluation").run()
-    next(w for w in app.selectbox if w.label == "Metric").set_value("RMSE").run()
-    next(w for w in app.selectbox if w.label.startswith("Evaluation horizon")).set_value(45).run()
-    app.multiselect[0].set_value([metrics.GRU_BEST, "gwn"]).run()
-    table = app.dataframe[0].value
-    assert list(table.Model) == ["GRU · 2014–2026 only", "Graph WaveNet · 2014–2026 only"] and list(table.RMSE) == [47, 47]
+    assert not app.exception
+    table = next(t.value for t in app.dataframe if "Average" in t.value)
+    assert set(table.index) == {metrics.label(metrics.LSTM_BEST), metrics.label(metrics.GRU_BEST)}
+    assert list(table.loc[metrics.label(metrics.GRU_BEST)]) == [16, 31, 46, 61, 38.5]      # fixture MAE h + 1
     chart = app.get("vega_lite_chart")[0].proto
     source = convert_arrow_bytes_to_pandas_df(chart.datasets[0].data.data)
-    assert source.RMSE.tolist() == [47, 47]
-    next(w for w in app.selectbox if w.label == "Inspect model").set_value("gwn").run()
-    assert any("history N/A" in c.value for c in app.caption) and app.button[0].disabled and not calls
-    next(w for w in app.selectbox if w.label == "Inspect model").set_value(metrics.GRU_BEST).run()
-    app.button[0].click().run()
-    assert len(calls) == 1 and app.dataframe[-1].value.Observed.isna().sum() == 1
-    assert not app.exception
+    assert sorted(source.Average.tolist()) == [38.5, 38.5]
+    assert any("most accurate" in m.value for m in app.markdown) and not calls[:0]

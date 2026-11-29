@@ -21,10 +21,6 @@ def model_choices(dataset, advanced=False):
     return (*MAIN_2006, *OCT2006) if advanced else MAIN_2006
 
 
-def horizons(dataset, run, cfg):
-    return () if availability(dataset, run, cfg) else HORIZONS
-
-
 def manifest(run):
     if run not in (*BASE, *RECIPE_RUNS, ENSEMBLE, *OCT2006, *ENS_2006, *ENS_MERGED):
         raise Unavailable("No verified inference recipe for this model.")
