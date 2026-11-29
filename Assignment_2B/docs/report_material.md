@@ -191,6 +191,19 @@ Route runs, 2000 (Warrigal Rd / Toorak Rd) -> 3002 (Barkers Rd / Denmark St), me
 - Which flow sets a road's time, 26 Oct 2006 08:00: end site B 11.3 min, start site A 12.0 min, average of the
   two 11.5 min (same route).
 
+**Does the traffic prediction change the route?** Over all 1,560 origin-destination pairs of the 40 sites
+(merged STAEformer, 26 Oct 2006), the fastest route in the predicted traffic is **not** the shortest route by
+distance for 401 trips at 08:00 (26%) and 390 at 17:00. Largest differences:
+
+| Trip (departing 08:00, 26 Oct 2006) | Fastest in predicted traffic | Shortest by distance, in that traffic |
+|---|---|---|
+| 970 Warrigal Rd / High Street Rd -> 2825 Burke Rd / Eastern Fwy | 14.5 min, 11.86 km | 17.7 min, 11.21 km (+3.2 min) |
+| 970 Warrigal Rd / High Street Rd -> 4030 Burke Rd / Doncaster Rd | 12.1 min, 10.86 km | 14.8 min, 10.00 km (+2.7 min) |
+| 970 Warrigal Rd / High Street Rd -> 2827 Bulleen Rd / Eastern Fwy off-ramp | 13.4 min, 11.92 km | 15.9 min, 11.53 km (+2.6 min) |
+| 4063 Balwyn Rd / Whitehorse Rd -> 2825 Burke Rd / Eastern Fwy | 7.2 min, 4.94 km | 9.6 min, 4.87 km (+2.4 min) |
+
+(970 -> 2825 at 08:00 is a good GUI demonstration: the purple dashed shortest route and the blue fastest one differ.)
+
 ## 6b. The GUI (screenshots in `docs/gui_screenshots/`)
 
 - **Route Guidance:** the sidebar asks three plain questions (where, when and which prediction, which Assignment A
