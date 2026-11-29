@@ -1,7 +1,9 @@
 """Flow -> speed -> travel time, per the 'Traffic Flow to Travel Time Conversion v1.0' spec."""
 import math
 
-A, B = -1.46484375, 93.75        # flow = A*s^2 + B*s
+# flow = A*s^2 + B*s. The conversion document prints A = -1.4648375; -93.75^2 / (4 * 1500) = -1.46484375 puts the
+# top of the curve exactly at its stated capacity (1500 veh/h at 32 km/h). The difference is under 0.1 km/h.
+A, B = -1.46484375, 93.75
 SPEED_LIMIT = 60.0              # km/h
 INTERSECTION_DELAY = 30.0       # seconds per controlled intersection
 

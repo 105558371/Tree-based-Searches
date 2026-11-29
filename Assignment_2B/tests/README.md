@@ -1,32 +1,37 @@
-# Assignment 2B test execution report (with test result for reference)
+# Assignment 2B test execution report
 
-On 26 November 2026, pytest collected 19 checks across exactly 16 new scenario files. **18 passed, 0 failed and 1 skipped.** Every scenario file had at least one passing check. TC11's real route could not run because neither configured location contains the directed road graph. The protected Assignment 2A runner separately passed 182 of 182 checks.
+**Latest run (29 November 2026, Linux, Python 3.12): 24 of 24 pytest checks passed across 19 scenario files
+(TC01-TC19), 18 of 18 prototype cases passed (`gui/tests`, October 2006 data), and the Assignment 2A runner passed
+182 of 182 checks.** Nothing was skipped: the real road graph (`research/external/road_edges.csv`), the research
+cache and the October 2006 cache were all present.
 
 | Evidence group | Passed | Failed | Skipped | What ran |
 |---|---:|---:|---:|---|
-| Offline service/data/routing checks | 11 | 0 | 0 | Nine controlled service/graph checks, plus TC01 and TC06 which also read real artifacts |
-| Offline Streamlit GUI interactions | 3 | 0 | 0 | Actual pages and widgets, deterministic forecasts, directed fixture graph and temporary metrics JSON |
-| Real CPU model integration | 4 | 0 | 0 | LSTM, GRU, Graph WaveNet, and three-seed STAEformer ensemble |
-| Real model plus road network | 0 | 0 | 1 | Missing direct road-neighbour CSV for 2000 → 3002 |
-| Existing Assignment 2A regression | 182 | 0 | 0 | Read-only original runner and expected.csv |
+| Offline service/data/routing checks | 12 | 0 | 0 | Controlled service/graph checks, TC01, TC06 and TC19 |
+| Offline Streamlit GUI interactions | 3 | 0 | 0 | The real pages and widgets with deterministic forecasts (TC14-TC16) |
+| Real model inference, 2014-2026 models | 4 | 0 | 0 | LSTM, GRU, Graph WaveNet, three-seed STAEformer ensemble (TC03-TC05) |
+| Real model inference, October 2006 models | 3 | 0 | 0 | LSTM, GRU and STAEformer trained on the assignment data (TC18) |
+| October 2006 data processing | 1 | 0 | 0 | Provided spreadsheet -> site totals -> training cache (TC17) |
+| Real model plus road network | 1 | 0 | 0 | 2000 -> 3002 with a real forecast on the real directed road graph (TC11) |
+| Prototype test cases (`gui/tests/run_tests.py`) | 18 | 0 | 0 | Data, LSTM/GRU/CNN training, routing and GUI on the October 2006 file |
+| Existing Assignment 2A regression | 182 | 0 | 0 | Original runner and expected.csv |
 
-The new suite ran in the existing Python 3.12 project environment, using CPU PyTorch 2.15.0, NumPy 2.5.5, Pandas 3.1.1, Streamlit 1.67.0 and pytest 9.2.0. The only final warnings are two Pandas deprecations from the existing research cyclical-feature helper. The earlier sandboxed run lacked permission to create pytest's temporary fixtures. The final suites used the normal Windows temporary directory.
+Evidence: [JUnit XML](results/junit-20261129-030054.xml), [pytest console](results/all-20261129-030054.txt),
+[prototype results](results/prototype-20261129-030054.csv), [Assignment 2A console](results/a2a-20261129-030054.txt).
 
-## Reproduce from the repository root
+## Reproduce (from the repository root)
 
-```powershell
-$py = ".\.venv\Scripts\python.exe"
-& $py -m pip install -r Assignment_2B/gui/requirements-gui.txt -r Assignment_2B/tests/requirements-test.txt
-# Only when a compatible research cache is absent
-& $py -B Assignment_2B/gui/prepare_replay.py
-$env:OMP_NUM_THREADS = "2"
-& $py -B -m pytest Assignment_2B/tests -m "not integration" -q
-& $py -B -m pytest Assignment_2B/tests -m integration -q -rs
-$stamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"
-& $py -B -m pytest Assignment_2B/tests -q -rs "--junitxml=Assignment_2B/tests/results/junit-$stamp.xml"
+```bash
+pip install -r Assignment_2B/requirements.txt
+python -m pytest Assignment_2B/tests -q -rs                    # all 24 checks (about 10 s)
+python -m pytest Assignment_2B/tests -m "not integration" -q   # only the checks that need no model weights
+(cd Assignment_2B/gui && python tests/run_tests.py)            # prototype cases (needs gui/data/Scats Data October 2006.xls and python train.py)
+(cd Assignment_2A && PYTHONPATH=.. python src/run_tests.py)    # Assignment 2A regression
 ```
 
-To reproduce one row, substitute its file for `Assignment_2B/tests` in the pytest command. The recorded per-check outcomes are in [JUnit XML](results/junit-20261126-005209.xml). The matching console evidence is available for the [offline suite](results/not-integration-20261126-005209.txt), [integration suite](results/integration-20261126-005209.txt), and [combined suite](results/all-20261126-005209.txt).
+On Windows PowerShell set `$env:PYTHONPATH = (Resolve-Path .).Path` instead of `PYTHONPATH=..`. The real-data checks need
+`research/cache/traffic.npz` (`python research/prepare_data.py`) and `research/cache/traffic_oct2006.npz`
+(`python research/prepare_data.py --dataset oct2006`); without them they are skipped, not failed.
 
 | ID / executable file | Input and expected outcome | Method and actual result | Status |
 |---|---|---|---|
@@ -46,25 +51,22 @@ To reproduce one row, substitute its file for `Assignment_2B/tests` in the pytes
 | [TC14](test_14_gui_route_guidance.py) | AppTest navigation, defaults, swap, preset, k, submit, alternative and dataset change | Exactly three pages. Route selection updated map layer payload, ETA, distance and edge table. Same-site state showed zero ETA. Changing to unavailable data cleared route paths and summary. | PASS |
 | [TC15](test_15_gui_traffic_forecast.py) | AppTest selected GRU, site 2100 and +45 then unavailable model | Marker, summary, chart data and steps matched fixture flow. Cached forecast reused for horizon/site changes. Unavailable selection cleared output. | PASS |
 | [TC16](test_16_gui_model_evaluation.py) | Temporary JSON, choose two models, RMSE, +45 and change dataset | Table and chart showed 47 for both fixture models. Missing history and unavailable sample were visible. One explicit sample call showed a masked gap. | PASS |
+| [TC17](test_17_oct2006_data_processing.py) | Provided `Scats Data October 2006.xls` (4,192 approach rows) | `data/make_oct2006.py` gives 1,210 site-days for 40 sites; vehicle count unchanged; matches the committed CSV; all positions inside Boroondara (the (0, 0) row of 4266 dropped); the training cache holds the same counts in 15-minute steps. | PASS |
+| [TC18](test_18_oct2006_models.py) | LSTM, GRU and STAEformer trained on 1-21 Oct 2006, a fully observed noon window on the held-out days | GUI forecast equals the network applied directly to the scaled input (rtol 1e-5); four steps for 40 sites; summed flow within 25% of the observed flow. | 3 PASS |
+| [TC19](test_19_flow_per_approach.py) | 375 vehicles/15 min at a junction with 4 approaches | Edge cost uses 93.75/15 min per approach: speed below 60 but well above the 32 km/h capacity speed the site total gives; route faster than with totals; sites without an approach count keep their total. | PASS |
 
-**Additional real GUI smoke.** A separate Streamlit AppTest run used the production services and the real cache. On 2025-01-01 at 08:00, the LSTM's first prediction for SCATS 970 was 135.69 vehicles/15 min versus 117 observed. Both forecast and evaluation pages returned the same four predicted/observed pairs. The route page displayed the missing-road-graph state. This single window supplies functional evidence. The research test scores displayed on Page 3 came from existing JSON. [Console output](results/gui-real-20261126.txt)
 
-**Assignment 2A regression.** From the repository root in PowerShell, the original runner can be reproduced with the following commands. Its working directory is required for the original relative tests path. [182-check console output](results/a2a-20261126.txt)
-
-```powershell
-$env:PYTHONPATH = (Resolve-Path .).Path
-Push-Location Assignment_2A
-..\.venv\Scripts\python.exe -B src/run_tests.py
-Pop-Location
-```
+**What changed since the 26 November run.** The directed road graph is now in the repository, so TC11's real
+route runs (previously skipped). The GUI's main models are the LSTM and GRU with the best features and the
+STAEformer ensemble; TC14-TC16 select them. Graph WaveNet uses the graph stored in its checkpoint (the site-4266
+position fix changed the distance graph). The GUI now reproduces the scored models: its inputs use the
+research gap filling except for a gap still open at the forecast time. TC17-TC19 cover the October 2006 data
+and models and the per-approach flow used for travel time.
 
 ## Manual browser checklist
 
-| Desktop check | Status | Available evidence |
+| Desktop check | Status | Evidence |
 |---|---|---|
-| Zoom and pan the map | NOT RUN | Browser access host unavailable. The existing Edge window was minimized. |
-| Hover site and route tooltips | NOT RUN | The marker and selected-line payloads were checked in AppTest. |
-| Select and highlight an alternative route visually | NOT RUN | TC14 checked selection, map data and summary using the directed fixture. |
-| Inspect desktop layout and unavailable-state rendering | NOT RUN | Real GUI smoke exercised all three pages and the graph warning through Streamlit. |
-
-**Assignment readiness remains blocked.** Supply the directed road-neighbour graph and verified October 2006 checkpoints, training/evaluation provenance, preprocessing and target units. Obtain tutor approval for the third model and verify the conversion against the official Canvas document. The research checkpoint smokes establish 2014–2026 replay. They provide no October 2006 model or real end-to-end ETA evidence.
+| Zoom and pan the map, hover tooltips | NOT RUN yet: do once in a browser before submitting | Map layer payloads checked in TC14/TC15 |
+| Select and highlight an alternative route | NOT RUN yet: do once in a browser before submitting | TC14 checks selection, map data and summary |
+| Switch dataset to October 2006 and find routes | NOT RUN in a browser; the same services ran on real data | TC18, and the 2006 route run in `docs/report_material.md` |
