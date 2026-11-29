@@ -18,7 +18,7 @@ target slots), one value per 15-min step:
     tennis      1 from 10:00 to midnight on Australian Open days
 Usage: python research/events.py   (rebuilds external/mcg_events.csv from the cached sources)
 """
-import glob, html, json, pathlib, re, urllib.request, zipfile
+import html, json, pathlib, re, urllib.request, zipfile
 import numpy as np
 import pandas as pd
 

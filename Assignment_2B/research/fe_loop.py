@@ -124,7 +124,7 @@ def run_feature(code, ctx):
 def leakage_check(code, ctx, arr, alignment):
     """Scramble traffic + weather from row k on; rows before the allowed limit must be unchanged."""
     rng = np.random.default_rng(0)
-    T = len(ctx["times"]); k = ctx["times"].get_loc(pd.Timestamp("2024-06-03 08:00"))
+    k = ctx["times"].get_loc(pd.Timestamp("2024-06-03 08:00"))
     bad = dict(ctx)
     for key in ("flow", "raw"):
         a = ctx[key].copy(); a[k:] = rng.normal(size=a[k:].shape).astype(a.dtype) * a.std() + a.mean(); bad[key] = a
@@ -210,7 +210,7 @@ class Proxy:
 # ------------------------------------------------------------------ commands
 
 def describe_errors(ctx):
-    bp = base_predictions(); proxy = Proxy(ctx)
+    proxy = Proxy(ctx)
     e = np.abs(proxy.y - proxy.p); tt = ctx["times"][proxy.tgt_row]
     df = pd.DataFrame({"err": e, "y": proxy.y, "site": ctx["sites"].site.to_numpy()[proxy.n],
                        "hour": tt.hour, "dow": tt.dayofweek, "h": proxy.h})

@@ -1,7 +1,6 @@
 """TC18: LSTM, GRU and STAEformer trained on the October 2006 data give the GUI the same forecast as the
 training code, for a held-out window (26-31 Oct 2006)."""
 import numpy as np
-import pandas as pd
 import pytest
 from services import data_service as ds, metrics_service as metrics, model_service as models
 

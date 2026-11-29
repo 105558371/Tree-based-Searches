@@ -119,7 +119,7 @@ def load(device, features="base"):
         mask = mask & ~np.load(ROOT / "cache" / "fault_mask.npy")
         wide = pd.DataFrame(np.where(mask, flow, np.nan), index=pd.DatetimeIndex(d["times"]))
         flow = fill_gaps(wide).to_numpy(np.float32)
-    observed, n_study = mask, flow.shape[1]
+    observed = mask
     extra = np.load(ROOT / "cache" / "extra.npz") if {"nbr", "det"} & set(groups) else None
     if "nbr" in groups:
         # neighbouring intersections become extra input nodes; their targets are masked out,

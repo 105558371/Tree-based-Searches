@@ -103,17 +103,6 @@ def approaches():
     return rows.groupby("SCATS Number").N_APPROACHES.max().astype(int).to_dict()
 
 
-def wide_counts(rows):
-    check_schema(rows.columns)
-    validate_days(rows)
-    days = pd.date_range(rows.Date.min(), rows.Date.max())
-    ids = sorted(rows["SCATS Number"].unique())
-    index = pd.MultiIndex.from_product([days, ids], names=["Date", "SCATS Number"])
-    counts = rows.set_index(["Date", "SCATS Number"])[SLOTS].reindex(index).to_numpy(float)
-    if np.isinf(counts).any() or (counts < 0).any():
-        raise ValueError("Invalid observed vehicle count.")
-    values = counts.reshape(len(days), len(ids), 96).transpose(0, 2, 1).reshape(-1, len(ids))
-    return pd.DataFrame(values, index=pd.date_range(days[0], periods=len(values), freq=STEP), columns=ids)
 
 
 @dataclass

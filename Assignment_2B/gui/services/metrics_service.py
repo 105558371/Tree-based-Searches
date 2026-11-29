@@ -5,7 +5,7 @@ from math import isfinite
 import numpy as np
 import pandas as pd
 
-from .data_service import ASSIGNMENT, HORIZONS, MERGED, RESEARCH, ROOT, TEST_KEYS
+from .data_service import HORIZONS, RESEARCH, ROOT, TEST_KEYS
 
 LOGS = ROOT / "outputs/logs/research"
 WEIGHTS = ROOT / "outputs/weights/research"
@@ -76,11 +76,3 @@ def scores(docs, runs, metric, key=TEST_KEYS[RESEARCH]):
             rows.append((label(run), h, value if valid else np.nan, features))
     return pd.DataFrame(rows, columns=["Model", "Horizon (min)", metric, "Features"])
 
-
-def sample_errors(actual, predicted, mask):
-    actual, predicted = np.asarray(actual)[mask], np.asarray(predicted)[mask]
-    error = predicted - actual
-    big = actual >= 10
-    return {"MAE": np.abs(error).mean() if len(error) else np.nan,
-            "RMSE": np.sqrt(np.mean(error ** 2)) if len(error) else np.nan,
-            "MAPE": 100 * np.abs(error[big] / actual[big]).mean() if big.any() else np.nan}

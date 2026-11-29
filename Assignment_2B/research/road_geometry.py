@@ -11,7 +11,6 @@ Needs osmnx (pip install osmnx). The network is downloaded once and cached in re
 Usage (from Assignment_2B/): python research/road_geometry.py
 """
 import json
-import pathlib
 
 import networkx as nx
 import numpy as np

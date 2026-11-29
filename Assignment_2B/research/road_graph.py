@@ -12,7 +12,7 @@ Outputs (research/external/):
     road_distance_km.csv  40 x 40 shortest road distance, row = from, column = to
     road_edges.csv        direct neighbours: from_site, to_site, road_km, straight_km
 """
-import json, math, pathlib
+import json, pathlib
 import networkx as nx
 import numpy as np
 import osmnx as ox

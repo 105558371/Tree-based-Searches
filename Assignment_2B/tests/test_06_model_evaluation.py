@@ -1,10 +1,9 @@
 import json
-import numpy as np
 import pytest
 from services import data_service as ds, metrics_service as m
 
 
-def test_recorded_json_and_masked_errors():
+def test_recorded_json_and_masked_errors(monkeypatch):
     source = json.loads((m.LOGS / "lstm_metrics.json").read_text())["test_2025_2026"]
     docs = m.records(ds.RESEARCH)
     table = m.scores(docs, ["lstm"], "RMSE")
@@ -21,5 +20,9 @@ def test_recorded_json_and_masked_errors():
         oct_table = m.scores({run: doc}, [run], "MAE", ds.TEST_KEYS[ds.ASSIGNMENT])
         assert list(oct_table.MAE) == [doc["test_oct2006"][f"{h}min"]["MAE"] for h in ds.HORIZONS]
     assert m.scores({"x": {"test_2025_2026": {"15min": {"MAE": None}}}}, ["x"], "MAE").MAE.isna().all()
-    score = m.sample_errors([5, 20, 0], [7, 16, 500], np.array([True, True, False]))
-    assert score == pytest.approx(dict(MAE=3, RMSE=10**0.5, MAPE=20))
+    # the training loss and test MAE ignore unobserved values
+    import torch
+    monkeypatch.syspath_prepend(str(ds.ROOT / "research"))
+    from Assignment_2B.research import train
+    loss = train.masked_mae(torch.tensor([7., 16., 500.]), torch.tensor([5., 20., 0.]), torch.tensor([True, True, False]))
+    assert loss.item() == pytest.approx(3)
