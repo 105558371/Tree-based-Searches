@@ -62,10 +62,9 @@ Assignment_2B/
 ├── research/      prepare_data.py (gaps, scaling, distance graph), train.py (all models), feature code, experiment log
 ├── core/          travel_time.py (flow -> speed -> time), coordinate correction (coords_mapping.py, sites_aligned.json)
 ├── gui/           app.py -> ui.py (Streamlit GUI), traffic_map.py (maps), services/ (data, models, routing, metrics), config.json, replay.json
-│                  tbrgs/ + train.py: the first prototype (LSTM/GRU/CNN on 2006 approach averages), `streamlit run gui/app.py -- --prototype`
 ├── tests/         24 pytest scenario files (40 checks) and the test report (tests/README.md)
 ├── outputs/       weights/research/*.pt and logs/research/*_metrics.json for every trained model
-└── docs/          report/ (the report, PDF and Word), report material, GUI screenshots, insights, Part C notes
+└── docs/          report/ (the report, PDF and Word), report material, GUI screenshots
 ```
 
 ## 1. Data processing
@@ -181,7 +180,7 @@ compared on 2014-2026 (`research/EXPERIMENTS.md`). More tables: `docs/report_mat
 python -m pytest Assignment_2B/tests -q        # from the repository root: 40 checks in 24 scenario files
 ```
 
-Results and the scenario table are in `tests/README.md` (40/40 passed, plus the prototype's 18 cases and the
+Results and the scenario table are in `tests/README.md` (40/40 passed, plus the
 Part A runner's 182 checks).
 
 ## Known limitations
