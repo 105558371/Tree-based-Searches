@@ -84,6 +84,17 @@ function along(path, cum, s) {
   const f = (s - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1);
   return [path[i - 1][0] + f * (path[i][0] - path[i - 1][0]), path[i - 1][1] + f * (path[i][1] - path[i - 1][1])];
 }
+function alongDir(path, cum, s) {           // point at s metres, with the unit direction of travel there
+  let i = 1;
+  while (i < cum.length - 1 && cum[i] < s) i++;
+  const f = (s - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1), a = path[i - 1], b = path[i];
+  const p = [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])], kx = 111320 * Math.cos(p[1] * Math.PI / 180);
+  const dx = (b[0] - a[0]) * kx, dy = (b[1] - a[1]) * 110574, n = Math.hypot(dx, dy) || 1;
+  return {p: p, kx: kx, ux: dx / n, uy: dy / n};
+}
+function leftOf(a, metres) {                // move a point sideways to the left of the direction of travel
+  return [a.p[0] - a.uy * metres / a.kx, a.p[1] + a.ux * metres / 110574];
+}
 function partial(path, cum, f) {           // the first fraction f of a polyline
   const target = cum[cum.length - 1] * clamp(f, 0, 1), out = [path[0]];
   for (let i = 1; i < path.length; i++) {
@@ -95,7 +106,15 @@ function partial(path, cum, f) {           // the first fraction f of a polyline
 const pretty = n => (n || '').split('/').map(p => p.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase())).join(' / ');
 
 // ------------------------------------------------------------------ state
-let deckgl = null, D = null, version = null, fitKey = null, height = 600, base = [];
+let deckgl = null, D = null, version = null, fitKey = null, height = 600, base = [], zoom = 12;
+// Each direction of a road is its own lane, drawn on the left of its direction of travel (Australia drives on the
+// left) at a fixed distance on screen, so the two directions never overlap at any zoom; arrows show the direction.
+const SIDE = .75;                            // lane centre this many lane widths left of the road's centre line
+const laneWidth = (l, route) => route ? (l.on ? 6 : 2.5) : 4;
+const ARROW = {url: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" ' +
+  'width="32" height="32"><path d="M10 6 L22 16 L10 26" fill="none" stroke="black" stroke-width="7" stroke-linecap="round" ' +
+  'stroke-linejoin="round"/></svg>'), width: 32, height: 32, mask: true};
+let arrowCache = {key: null, data: []};
 let clock = 0, carsPlaying = !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
 let revealStart = 0, routeKey = null, last = null;
 let t = 0, searchPlaying = true, speed = 1, rate = 1, finishedAt = null, searchKey = null;
@@ -104,7 +123,11 @@ const VEIL = [[144.3, -38.4], [145.8, -38.4], [145.8, -37.3], [144.3, -37.3]];
 function prepare(data) {
   const d = Object.assign({}, data);
   d.highlight = new Set(data.highlight || []);
-  d.lanes = (data.lanes || []).map(l => Object.assign({}, l, {on: d.highlight.has(l.a + ',' + l.b)}));
+  d.lanes = (data.lanes || []).map(l => {
+    const L = l.cum[l.cum.length - 1], arrows = [];
+    for (let s = 90; s < L - 40 && arrows.length < 40; s += 260) arrows.push(s);
+    return Object.assign({}, l, {on: d.highlight.has(l.a + ',' + l.b), arrows: arrows.length ? arrows : [L / 2]});
+  });
   d.dots = [];
   d.lanes.forEach((l, li) => { for (let j = 0; j < l.dots; j++) d.dots.push({lane: l, phase: (j + .37 * (li % 7) / 7) / l.dots, on: l.on}); });
   d.routes = (data.routes || []).map(r => Object.assign({}, r, {cum: cumulative(r.path)}));
@@ -128,7 +151,9 @@ function create() {
   base = (D.basemap || []).map((url, i) => new deck.TileLayer({id: 'base-' + i, data: url, minZoom: 0, maxZoom: 16, tileSize: 256,
     renderSubLayers: p => new deck.BitmapLayer(p, {data: null, image: p.data,
       bounds: [p.tile.boundingBox[0][0], p.tile.boundingBox[0][1], p.tile.boundingBox[1][0], p.tile.boundingBox[1][1]]})}));
+  zoom = D.view.zoom;
   deckgl = new deck.Deck({parent: $('map'), initialViewState: D.view, controller: true, layers: [],
+    onViewStateChange: ({viewState}) => { zoom = viewState.zoom; },
     getTooltip: ({object}) => object && object.label ? {text: object.label, style: {background: 'rgba(32,33,36,.9)',
       color: '#fff', borderRadius: '8px', fontSize: '12.5px', padding: '6px 9px', fontFamily: FONT}} : null});
   requestAnimationFrame(frame);
@@ -146,6 +171,7 @@ function render(args) {
   if (data.fit !== fitKey) {          // a new trip: fly to it (the first view appears at once)
     const first = fitKey === null;
     fitKey = data.fit;
+    if (first) zoom = D.view.zoom;
     deckgl.setProps({initialViewState: Object.assign({}, D.view, first ? {} :
       {transitionDuration: 1100, transitionInterpolator: new deck.FlyToInterpolator({speed: 1.6})})});
   }
@@ -159,8 +185,25 @@ function render(args) {
 }
 
 // ------------------------------------------------------------------ traffic and fastest route
+function arrows(route, mpp) {              // direction arrows on the route's lanes, and on every lane when zoomed in
+  const close = zoom >= 14.5, key = version + '|' + zoom.toFixed(2) + '|' + route;
+  if (arrowCache.key === key) return arrowCache.data;
+  const out = [];
+  D.lanes.forEach(l => {
+    if (route ? !l.on : !close) return;
+    const w = laneWidth(l, route);
+    l.arrows.forEach(s => {
+      const a = alongDir(l.path, l.cum, s);
+      out.push({position: leftOf(a, SIDE * w * mpp), angle: Math.atan2(a.uy, a.ux) * 180 / Math.PI,
+                size: route ? 13 : 14, colour: route ? [255, 255, 255, 255] : l.colour.map(v => Math.round(v * .5)).concat([255])});
+    });
+  });
+  arrowCache = {key: key, data: out};
+  return out;
+}
 function trafficLayers(now) {
   const route = D.highlight.size > 0, sel = D.routes.filter(r => r.route === D.selected);
+  const mpp = 40075016.686 * Math.cos(D.view.latitude * Math.PI / 180) / (512 * Math.pow(2, zoom));   // metres per pixel
   const others = D.routes.filter(r => r.route !== D.selected);
   const grow = ease(clamp((now - revealStart) / 1100, 0, 1));
   const pulse = (Math.sin(now / 420) + 1) / 2;
@@ -170,19 +213,24 @@ function trafficLayers(now) {
     new deck.PathLayer({id: 'others', data: others, getPath: r => r.path, getColor: [128, 134, 139, 110], getWidth: 7,
       widthUnits: 'pixels', capRounded: true, jointRounded: true, pickable: true}),
     new deck.PathLayer({id: 'route-glow', data: sel, getPath: r => partial(r.path, r.cum, grow), getColor: [26, 115, 232, 70],
-      getWidth: 26, widthUnits: 'pixels', capRounded: true, jointRounded: true, updateTriggers: {getPath: grow}}),
+      getWidth: 34, widthUnits: 'pixels', capRounded: true, jointRounded: true, updateTriggers: {getPath: grow}}),
     new deck.PathLayer({id: 'route', data: sel, getPath: r => partial(r.path, r.cum, grow), getColor: [26, 115, 232, 235],
-      getWidth: 15, widthUnits: 'pixels', capRounded: true, jointRounded: true, pickable: true, updateTriggers: {getPath: grow}}),
+      getWidth: 21, widthUnits: 'pixels', capRounded: true, jointRounded: true, pickable: true, updateTriggers: {getPath: grow}}),
     new deck.PathLayer({id: 'lanes', data: D.lanes, getPath: l => l.path,
       getColor: l => route ? (l.on ? l.colour.concat([255]) : l.colour.concat([38])) : l.colour.concat([225]),
-      getWidth: l => route ? (l.on ? 5 : 2) : 3.5, widthUnits: 'pixels', capRounded: true, pickable: true,
+      getWidth: l => laneWidth(l, route), widthUnits: 'pixels', capRounded: true, pickable: true,
+      extensions: [new deck.PathStyleExtension({offset: true})], getOffset: -SIDE,
       autoHighlight: true, highlightColor: [0, 0, 0, 70], transitions: {getColor: 800, getWidth: 800},
       updateTriggers: {getColor: version, getWidth: version}}),
+    new deck.IconLayer({id: 'arrows', data: arrows(route, mpp), getIcon: () => ARROW, getPosition: a => a.position,
+      getAngle: a => a.angle, getSize: a => a.size, sizeUnits: 'pixels', getColor: a => a.colour,
+      updateTriggers: {getPosition: arrowCache.key, getAngle: arrowCache.key, getSize: arrowCache.key, getColor: arrowCache.key}}),
     new deck.ScatterplotLayer({id: 'cars', data: D.dots, radiusUnits: 'pixels',
-      getPosition: d => { const c = d.lane.cum, L = c[c.length - 1] || 1; return along(d.lane.path, c, (d.phase * L + clock * d.lane.kmh / 3.6) % L); },
+      getPosition: d => { const c = d.lane.cum, L = c[c.length - 1] || 1;
+        return leftOf(alongDir(d.lane.path, c, (d.phase * L + clock * d.lane.kmh / 3.6) % L), SIDE * laneWidth(d.lane, route) * mpp); },
       getRadius: d => route ? (d.on ? 3.2 : 1.6) : 2.2,
       getFillColor: d => route ? (d.on ? [24, 28, 36, 255] : [60, 64, 67, 40]) : [40, 44, 52, 210],
-      updateTriggers: {getPosition: clock, getRadius: version, getFillColor: version}}),
+      updateTriggers: {getPosition: [clock, zoom], getRadius: version, getFillColor: version}}),
     new deck.ScatterplotLayer({id: 'sites', data: D.sites, getPosition: s => s.position, getRadius: 4.5, radiusUnits: 'pixels',
       getFillColor: [255, 255, 255, route ? 150 : 255], stroked: true, getLineColor: [95, 99, 104, route ? 90 : 220],
       lineWidthMinPixels: 1.5, pickable: true, updateTriggers: {getFillColor: route, getLineColor: route}}),
@@ -303,6 +351,7 @@ function controls() {
   if (traffic) {
     $('legend').innerHTML = '<b>Predicted traffic</b> · dots are cars<br><span class="sw" style="background:#34a853"></span>free-flowing' +
       '<span class="sw" style="background:#f5a623"></span>busy<span class="sw" style="background:#ea4335"></span>slow' +
+      '<br><b>›</b> each road has a lane per direction, cars keep left; arrows show the way (zoom in to see them all)' +
       (D.routes.length ? '<br><span class="sw" style="background:#1a73e8;height:8px"></span>your route, both directions lit' +
        (D.routes.length > 1 ? '<br><span class="sw" style="background:#9aa0a6;height:8px"></span>other options' : '') : '');
   }

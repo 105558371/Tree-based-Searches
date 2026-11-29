@@ -1,7 +1,7 @@
 """Data for the TBRGS map (the Streamlit component in gui/map_component/index.html draws and animates it).
 
-map_data: the predicted traffic, every directed road A -> B as its own lane, offset to the left of its direction of
-travel (Australia drives on the left), so the two directions of a road sit side by side. Each lane is coloured by
+map_data: the predicted traffic, every directed road A -> B as its own lane (the map draws it a fixed distance on
+screen to the left of its direction of travel, as Australia drives on the left, with arrows showing the direction). Each lane is coloured by
 the speed the predicted traffic gives it and carries moving dots: a lane holds flow x length / speed vehicles, one
 dot per 10. Routes, A and B, and the intersections (with their predicted counts) go on top.
 search_data: an Assignment A search replayed step by step (no traffic): the road network, the intersections the
@@ -10,7 +10,6 @@ search expanded in order with the roads it looked at from each, and the path it 
 import math
 
 GREEN, AMBER, RED = [52, 168, 83], [245, 166, 35], [234, 67, 53]
-LANE_OFFSET_M = 16          # each direction's lane is drawn this far left of the road's centre line
 DOTS_PER_VEHICLE = 0.1      # one moving dot per 10 vehicles on the road (1-8 dots per lane)
 # Esri's light grey basemap and its street names (raster tiles, no API key, drawn by deck.gl)
 TILES = ["https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
@@ -25,18 +24,6 @@ def _local(path):
     lat0 = math.radians(sum(p[1] for p in path) / len(path))
     kx, ky = 111_320 * math.cos(lat0), 110_574
     return [(x * kx, y * ky) for x, y in path], kx, ky
-
-
-def offset_left(path, metres=LANE_OFFSET_M):
-    """The polyline moved `metres` to the left of its direction of travel."""
-    pts, kx, ky = _local(path)
-    out = []
-    for i, (x, y) in enumerate(pts):
-        a, b = pts[max(i - 1, 0)], pts[min(i + 1, len(pts) - 1)]
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        norm = math.hypot(dx, dy) or 1.0
-        out.append([round((x - dy / norm * metres) / kx, 6), round((y + dx / norm * metres) / ky, 6)])
-    return out
 
 
 def cumulative_m(path):
@@ -81,7 +68,7 @@ def map_data(sites, origin=None, destination=None, routes=(), selected=0, links=
     point = lambda s: [float(pos.at[s, "lon"]), float(pos.at[s, "lat"])]
     lanes = []
     for (a, b), link in (links or {}).items():
-        path = offset_left(link["path"])
+        path = link["path"]                   # the road's centre line: the map draws each direction on its own side
         cum = cumulative_m(path)
         on_road = link["veh_h"] * cum[-1] / 1000 / max(link["kmh"], 1.0)        # vehicles on the road right now
         lanes.append({"a": int(a), "b": int(b), "path": path, "cum": cum, "kmh": round(link["kmh"], 1),

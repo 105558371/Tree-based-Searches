@@ -32,7 +32,7 @@ animates every change instead of reloading:
 
 - **🚗 Fastest route.** Pick a day (a held-out test day: 26-31 Oct 2006 or Jan 2025 - Nov 2026) and a time. The map
   shows the traffic the model predicts for that time: every road is two lanes, one per direction (each on its
-  left-hand side), coloured by the speed that traffic allows (green free-flowing, orange busy, red slow), with
+  left-hand side, a fixed gap apart at any zoom, with arrows showing the direction), coloured by the speed that traffic allows (green free-flowing, orange busy, red slow), with
   moving dots for the cars (more dots = more cars). The panel beside it lists the slowest roads. Choose **From (A)**
   and **To (B)**: the map flies to the trip, everything else dims, and the fastest route is drawn from A to B with
   its roads lit in both directions; beside it the travel time, arrival time, distance, up
