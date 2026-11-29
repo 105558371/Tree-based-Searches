@@ -26,19 +26,23 @@ streamlit run gui/app.py                              # opens http://localhost:8
 ```
 
 Trained weights for every model in the tables below are committed in `outputs/weights/research/`, so the GUI
-works without training. The GUI (`gui/ui.py`, maps in `gui/traffic_map.py`) has three tabs:
+works without training. The GUI (`gui/ui.py`) has three tabs. Its map is a small Streamlit component
+(`gui/map_component/index.html`, deck.gl, data from `gui/traffic_map.py`) that stays loaded between clicks and
+animates every change instead of reloading:
 
 - **🚗 Fastest route.** Pick a day (a held-out test day: 26-31 Oct 2006 or Jan 2025 - Nov 2026) and a time. The map
   shows the traffic the model predicts for that time: every road is two lanes, one per direction (each on its
   left-hand side), coloured by the speed that traffic allows (green free-flowing, orange busy, red slow), with
   moving dots for the cars (more dots = more cars). The panel beside it lists the slowest roads. Choose **From (A)**
-  and **To (B)** and the fastest route appears on the same map, with its travel time, arrival time, distance, up
+  and **To (B)**: the map flies to the trip, everything else dims, and the fastest route is drawn from A to B with
+  its roads lit in both directions; beside it the travel time, arrival time, distance, up
   to four alternatives, how much the traffic adds, and (when it differs) how much longer the shortest road path
   would take. Turn-by-turn directions and the calculation are in expanders.
 - **🔍 Shortest-path search.** No traffic: pick A, B and one of the six Assignment A methods (A*, uniform-cost,
-  greedy best-first, breadth-first, depth-first, IDA*) and watch it find the shortest path by distance, step by
-  step (it starts by itself; pause, step back and forth, change speed): the intersections it explores, numbered in
-  order, the roads it looks at, and the path it returns. All six methods are compared on the trip. The steps are
+  greedy best-first, breadth-first, depth-first, IDA*) and watch it find the shortest path by distance. The replay
+  starts by itself and runs smoothly: each explored intersection pops in, numbered in order, the roads it looks at
+  grow out from it and fade, and the path it returns is drawn from A to B at the end; pause, scrub back and forth,
+  or play at 0.5x-4x. All six methods are compared on the trip. The steps are
   recorded through the road graph the search reads (`routing_service.search_trace`); the Part A code is unchanged.
 - **📊 Model accuracy.** Average test error of LSTM, GRU and STAEformer by horizon for either test period, and
   how they compare with the same models trained on one period only.

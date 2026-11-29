@@ -1,10 +1,11 @@
-"""Helpers for the GUI tests: read the maps (iframe pages) and metrics of an AppTest run."""
-from traffic_map import read_data
+"""Helpers for the GUI tests: read the map data and the result card of an AppTest run."""
+import json
 
 
 def maps(app, kind):
-    """The data of every map of that kind: fastest, search, search-start."""
-    return [m for m in (read_data(f.proto.srcdoc) for f in app.get("iframe")) if m["kind"] == kind]
+    """The data sent to every map component of that kind: fastest, search, search-start."""
+    sent = [json.loads(c.proto.json_args).get("data") or {} for c in app.get("component_instance")]
+    return [m for m in sent if m.get("kind") == kind]
 
 
 def card(app):

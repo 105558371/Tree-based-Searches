@@ -7,16 +7,21 @@
 Everything technical (prediction model, number of routes, search method used for routing, travel-time settings)
 sits in a collapsed Settings box; defaults come from config.json and replay.json.
 """
+import hashlib
 import json
+from pathlib import Path
 
 import altair as alt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 import traffic_map
 from services import data_service as ds, metrics_service as metrics, model_service as models, routing_service as routing
 
 TIMES = [f"{h:02}:{m:02}" for h in range(24) for m in range(0, 60, 15)]
+# The map stays loaded between clicks and animates changes (gui/map_component/index.html, a Streamlit component)
+MAP = components.declare_component("tbrgs_map", path=str(Path(__file__).resolve().parent / "map_component"))
 EXPECTED_ERRORS = (ValueError, KeyError, OSError, ImportError)
 METHOD_HELP = {
     "AS": "Looks at the closest-looking roads first, using the straight-line distance to B as a guide. "
@@ -57,6 +62,14 @@ def speed_word(kmh, limit):
 
 def method_name(code):
     return routing.ALGORITHMS[code][0]
+
+
+def show_map(data, key, origin=None, destination=None, height=600):
+    """Send the map data to the (persistent) map component. `fit` changes only with the trip, so the map flies
+    to a new trip but keeps the view while other settings change; `version` lets it skip unchanged data."""
+    data["fit"] = f"{origin}>{destination}"
+    data["version"] = hashlib.md5(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
+    MAP(data=data, key=key, height=height, default=None)
 
 
 # ---------------------------------------------------------------- settings and data
@@ -159,7 +172,7 @@ def fastest_tab(cfg, dataset, sites, days, graph):
     reason = models.availability(dataset, values["model"], cfg) or ("" if graph else "The road network is unavailable.")
     if reason:
         st.warning(f"No prediction for this choice. {reason}")
-        st.iframe(traffic_map.traffic_map(sites, origin, destination, kind="fastest", height=560), height=570)
+        show_map(traffic_map.map_data(sites, origin, destination, kind="fastest"), "fastest_map", origin, destination)
         return
     try:
         prediction = forecast(dataset, values["model"], when, cfg)
@@ -199,8 +212,13 @@ def fastest_tab(cfg, dataset, sites, days, graph):
     with left:
         lines = [dict(coords=r["geometry"] or sites.set_index("site_id").loc[list(r["site_ids"]), ["lon", "lat"]]
                       .values.tolist(), minutes=r["travel_time_seconds"] / 60, km=r["distance_km"]) for r in routes]
-        st.iframe(traffic_map.traffic_map(sites, origin, destination, lines, picked, links, speed_limit=values["speed"],
-                                          site_flows=prediction.snapshot(15), kind="fastest", height=600), height=610)
+        data = traffic_map.map_data(sites, origin, destination, lines, picked, links, speed_limit=values["speed"],
+                                    site_flows=prediction.snapshot(15), kind="fastest")
+        if routes:      # the chosen route's roads light up in both directions; everything else dims
+            path = routes[picked]["site_ids"]
+            data["highlight"] = [f"{a},{b}" for x, y in zip(path, path[1:]) for a, b in ((x, y), (y, x))]
+            data["routeKey"] = f"{origin}>{destination}:{picked}:{'-'.join(map(str, path))}"
+        show_map(data, "fastest_map", origin, destination)
     if routes:
         row = routes[picked]
         with st.expander(f"Turn-by-turn directions for route {picked + 1}"):
@@ -261,16 +279,18 @@ def search_tab(cfg, sites, graph):
     if graph is None:
         st.warning("The road network is unavailable.")
         return
+    left, right = st.columns([2.55, 1], gap="medium")
     if origin is None or destination is None or origin == destination:
-        if origin is not None and origin == destination:
-            st.info("A and B are the same place.")
-        st.iframe(traffic_map.traffic_map(sites, origin, destination, kind="search-start", height=560), height=570)
+        with left:
+            show_map(traffic_map.map_data(sites, origin, destination, kind="search-start"), "search_map", origin, destination)
+        with right:
+            st.info("A and B are the same place." if origin is not None and origin == destination else
+                    "Choose **A** and **B** above, and the search starts by itself.")
         return
     positions = {int(r.site_id): (float(r.lat), float(r.lon)) for r in sites.itertuples()}
     trace = routing.search_trace(graph, origin, destination, method, positions)
-    left, right = st.columns([2.55, 1], gap="medium")
     with left:
-        st.iframe(traffic_map.search_map(sites, graph, trace, origin, destination, height=600), height=610)
+        show_map(traffic_map.search_data(sites, graph, trace, origin, destination), "search_map", origin, destination)
     with right:
         if trace["path"]:
             st.markdown(f"<div class='card'><div class='muted'>{method_name(method)} found</div>"
@@ -280,8 +300,9 @@ def search_tab(cfg, sites, graph):
             st.markdown("**Path:** " + " → ".join(str(s) for s in trace["path"]))
         else:
             st.info("No path from A to B.")
-        st.caption("Press ▶ on the map to replay. Orange numbers show the order in which the search explored the "
-                   "intersections; the blue line is the path it returns.")
+        st.caption("The replay starts by itself: orange numbers are the order in which the search explored the "
+                   "intersections, and the blue line is the path it returns. Use the controls on the map to pause, "
+                   "scrub back and forth or change the speed.")
     with st.expander("Compare all six methods on this trip"):
         rows = []
         for code in codes:

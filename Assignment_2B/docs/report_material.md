@@ -206,12 +206,14 @@ distance for 401 trips at 08:00 (26%) and 390 at 17:00. Largest differences:
 
 ## 6b. The GUI (screenshots in `docs/gui_screenshots/`)
 
-Built for someone who has never heard of SCATS: three tabs, plain words, technical settings tucked away.
+Built for someone who has never heard of SCATS: three tabs, plain words, technical settings tucked away. The map is
+a persistent Streamlit component (deck.gl) that animates changes instead of reloading on every click.
 
 - **🚗 Fastest route:** open it and the map already shows the traffic predicted for the chosen day and time: each
   road as two lanes (one per direction), coloured green / orange / red by the speed the predicted traffic allows,
-  with moving dots for the cars (a lane holds flow x length / speed cars, one dot per 10). Pick A and B: the fastest
-  route is drawn on the same map with the travel time, arrival time and distance, up to four alternatives, how
+  with moving dots for the cars (a lane holds flow x length / speed cars, one dot per 10). Pick A and B: the map flies
+  to the trip, the rest of the network dims and the fastest route is drawn from A to B with its roads lit in both
+  directions, with the travel time, arrival time and distance, up to four alternatives, how
   much the traffic adds, and how much longer the shortest road path would take when it differs (e.g. 970 -> 2825
   at 08:00: 14.5 min on 11.86 km instead of 17.7 min on the 11.21 km shortest path).
 - **🔍 Shortest-path search:** the Assignment A part on its own, without traffic. Pick A, B and a method; the map

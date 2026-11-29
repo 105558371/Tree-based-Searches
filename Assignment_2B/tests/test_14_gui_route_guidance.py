@@ -26,8 +26,11 @@ def test_fastest_route_tab(ui):
     assert "arrive about 03:04" in text(app)
     shown = maps(app, "fastest")[0]
     assert [r["route"] for r in shown["routes"]] == [0, 1] and shown["selected"] == 0
+    # the chosen route's roads light up in both directions (everything else dims); the map flies only for a new trip
+    assert set(shown["highlight"]) == {"2000,2100", "2100,2000", "2100,3002", "3002,2100"} and shown["fit"] == "2000>3002"
     app.radio(key="route_choice").set_value(1).run()
-    assert card(app) == "4.5 min" and maps(app, "fastest")[0]["selected"] == 1
+    shown = maps(app, "fastest")[0]
+    assert card(app) == "4.5 min" and shown["selected"] == 1 and "2200,2000" in shown["highlight"]
     assert "**2200**" in text(app)                 # turn-by-turn directions of route 2 go via 2200
     # swapping: the fixture's roads only run towards 3002
     next(b for b in app.button if b.key == "swap").click().run()

@@ -1,0 +1,324 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- TBRGS map: a Streamlit component that stays loaded between clicks and animates every change.
+     Mode "fastest": predicted traffic (two lanes per road, moving cars); choosing A and B dims everything except the
+     fastest route, whose roads light up in both directions. Mode "search": an Assignment A search replayed smoothly.
+     Data comes from gui/traffic_map.py (map_data / search_data) through Streamlit's component messages. -->
+<script src="https://unpkg.com/deck.gl@9.1.14/dist.min.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; font-family: "Source Sans Pro", Roboto, Arial, sans-serif; color: #202124; }
+  #map { position: relative; height: 600px; border-radius: 14px; overflow: hidden; background: #eef0f3; }
+  .glass { position: absolute; z-index: 5; background: rgba(255, 255, 255, .88); backdrop-filter: blur(8px);
+           border-radius: 14px; box-shadow: 0 4px 18px rgba(32, 33, 36, .14); }
+  #legend { left: 12px; bottom: 14px; padding: 9px 12px; font-size: 12.5px; line-height: 1.6; max-width: 300px; }
+  .sw { display: inline-block; width: 16px; height: 5px; border-radius: 3px; vertical-align: middle; margin: 0 4px 0 2px; }
+  #carbtn { left: 12px; top: 12px; }
+  button.pill { border: 0; background: rgba(255,255,255,.92); border-radius: 999px; padding: 7px 14px; font: inherit;
+                font-size: 13px; cursor: pointer; box-shadow: 0 2px 10px rgba(32,33,36,.15); transition: background .2s; }
+  button.pill:hover { background: #fff; }
+  #player { left: 50%; transform: translateX(-50%); bottom: 14px; width: min(640px, calc(100% - 28px)); padding: 10px 14px 12px; }
+  #status { font-size: 13.5px; margin-bottom: 8px; min-height: 20px; transition: opacity .3s; }
+  #status b { font-weight: 700; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .round { width: 38px; height: 38px; border-radius: 50%; border: 0; background: #1a73e8; color: #fff; font-size: 15px;
+           cursor: pointer; box-shadow: 0 2px 8px rgba(26,115,232,.4); flex: none; transition: transform .15s; }
+  .round:active { transform: scale(.92); }
+  .ghost { width: 32px; height: 32px; border-radius: 50%; border: 0; background: #eef2f7; cursor: pointer; flex: none; font-size: 14px; }
+  input[type=range] { flex: 1; accent-color: #1a73e8; }
+  .chips { display: flex; gap: 4px; flex: none; }
+  .chip { border: 0; background: #eef2f7; border-radius: 999px; padding: 5px 9px; font: inherit; font-size: 12px; cursor: pointer; }
+  .chip.on { background: #1a73e8; color: #fff; }
+  #searchlegend { right: 12px; top: 12px; padding: 9px 12px; font-size: 12.5px; line-height: 1.7; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; margin-right: 6px; }
+  #offline { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center;
+             font-size: 15px; color: #5f6368; padding: 20px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="map">
+  <div id="offline">The map needs an internet connection (it loads deck.gl and the street map online).</div>
+  <button id="carbtn" class="pill glass hidden">❚❚ Pause cars</button>
+  <div id="legend" class="glass hidden"></div>
+  <div id="searchlegend" class="glass hidden">
+    <span class="dot" style="background:#ff9800"></span>explored (number = order)<br>
+    <span class="dot" style="background:#fff;border:3px solid #7b1fa2;width:6px;height:6px"></span>exploring now<br>
+    <span class="dot" style="background:#ffcc80;border-radius:2px;height:4px"></span>roads it looked at<br>
+    <span class="dot" style="background:#1a73e8;border-radius:2px;height:5px"></span>path it returns
+  </div>
+  <div id="player" class="glass hidden">
+    <div id="status"></div>
+    <div class="row">
+      <button id="restart" class="ghost" title="Start again">⟲</button>
+      <button id="play" class="round" title="Play / pause">❚❚</button>
+      <input id="scrub" type="range" min="0" max="1" step="0.001" value="0">
+      <div class="chips" id="speeds"></div>
+    </div>
+  </div>
+</div>
+<script>
+// ------------------------------------------------------------------ Streamlit component messages
+const send = (type, extra) => window.parent.postMessage(Object.assign({isStreamlitMessage: true, type: type}, extra || {}), '*');
+window.addEventListener('message', e => { if (e.data && e.data.type === 'streamlit:render') render(e.data.args); });
+
+// ------------------------------------------------------------------ helpers
+const FONT = 'Source Sans Pro, Roboto, Arial, sans-serif';
+const $ = id => document.getElementById(id);
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;          // ease in-out cubic
+const pop = x => { const c = 1.70158, d = c + 1; return 1 + d * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };  // ease out back
+const mix = (a, b, f) => a.map((v, i) => Math.round(v + (b[i] - v) * f));
+function cumulative(path) {
+  const out = [0];
+  for (let i = 1; i < path.length; i++) {
+    const [x1, y1] = path[i - 1], [x2, y2] = path[i], kx = 111320 * Math.cos(y1 * Math.PI / 180);
+    out.push(out[i - 1] + Math.hypot((x2 - x1) * kx, (y2 - y1) * 110574));
+  }
+  return out;
+}
+function along(path, cum, s) {
+  let i = 1;
+  while (i < cum.length - 1 && cum[i] < s) i++;
+  const f = (s - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1);
+  return [path[i - 1][0] + f * (path[i][0] - path[i - 1][0]), path[i - 1][1] + f * (path[i][1] - path[i - 1][1])];
+}
+function partial(path, cum, f) {           // the first fraction f of a polyline
+  const target = cum[cum.length - 1] * clamp(f, 0, 1), out = [path[0]];
+  for (let i = 1; i < path.length; i++) {
+    if (cum[i] <= target) { out.push(path[i]); continue; }
+    out.push(along(path, cum, target)); break;
+  }
+  return out.length > 1 ? out : [path[0], path[0]];
+}
+const pretty = n => (n || '').split('/').map(p => p.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase())).join(' / ');
+
+// ------------------------------------------------------------------ state
+let deckgl = null, D = null, version = null, fitKey = null, height = 600, base = [];
+let clock = 0, carsPlaying = !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+let revealStart = 0, routeKey = null, last = null;
+let t = 0, searchPlaying = true, speed = 1, rate = 1, finishedAt = null, searchKey = null;
+const VEIL = [[144.3, -38.4], [145.8, -38.4], [145.8, -37.3], [144.3, -37.3]];
+
+function prepare(data) {
+  const d = Object.assign({}, data);
+  d.highlight = new Set(data.highlight || []);
+  d.lanes = (data.lanes || []).map(l => Object.assign({}, l, {on: d.highlight.has(l.a + ',' + l.b)}));
+  d.dots = [];
+  d.lanes.forEach((l, li) => { for (let j = 0; j < l.dots; j++) d.dots.push({lane: l, phase: (j + .37 * (li % 7) / 7) / l.dots, on: l.on}); });
+  d.routes = (data.routes || []).map(r => Object.assign({}, r, {cum: cumulative(r.path)}));
+  d.where = {};
+  (data.sites || []).forEach(s => { d.where[s.site] = s.position; });
+  if (data.kind === 'search') {
+    d.road = {};
+    data.roads.forEach(r => {
+      const fwd = {path: r.path, cum: cumulative(r.path)}, back = {path: r.path.slice().reverse()};
+      back.cum = cumulative(back.path);
+      d.road[r.a + ',' + r.b] = fwd; d.road[r.b + ',' + r.a] = back;
+    });
+    d.pathRoad = data.pathLine.length > 1 ? {path: data.pathLine, cum: cumulative(data.pathLine)} : null;
+    d.N = data.steps.length;
+  }
+  return d;
+}
+
+function create() {
+  if (typeof deck === 'undefined') { $('offline').style.display = 'flex'; return false; }
+  base = (D.basemap || []).map((url, i) => new deck.TileLayer({id: 'base-' + i, data: url, minZoom: 0, maxZoom: 16, tileSize: 256,
+    renderSubLayers: p => new deck.BitmapLayer(p, {data: null, image: p.data,
+      bounds: [p.tile.boundingBox[0][0], p.tile.boundingBox[0][1], p.tile.boundingBox[1][0], p.tile.boundingBox[1][1]]})}));
+  deckgl = new deck.Deck({parent: $('map'), initialViewState: D.view, controller: true, layers: [],
+    getTooltip: ({object}) => object && object.label ? {text: object.label, style: {background: 'rgba(32,33,36,.9)',
+      color: '#fff', borderRadius: '8px', fontSize: '12.5px', padding: '6px 9px', fontFamily: FONT}} : null});
+  requestAnimationFrame(frame);
+  return true;
+}
+
+function render(args) {
+  const h = args.height || 600;
+  if (h !== height || !deckgl) { height = h; $('map').style.height = h + 'px'; send('streamlit:setFrameHeight', {height: h}); }
+  const data = args.data;
+  if (!data || data.version === version) return;
+  version = data.version;
+  D = prepare(data);
+  if (!deckgl && !create()) return;
+  if (data.fit !== fitKey) {          // a new trip: fly to it (the first view appears at once)
+    const first = fitKey === null;
+    fitKey = data.fit;
+    deckgl.setProps({initialViewState: Object.assign({}, D.view, first ? {} :
+      {transitionDuration: 1100, transitionInterpolator: new deck.FlyToInterpolator({speed: 1.6})})});
+  }
+  if ((data.routeKey || null) !== routeKey) { routeKey = data.routeKey || null; revealStart = performance.now(); }
+  if (data.kind === 'search') {
+    const key = data.fit + '|' + data.algorithm;
+    if (key !== searchKey) { searchKey = key; t = 0; finishedAt = null; searchPlaying = true; }
+    rate = Math.max(1.2, D.N / 14);              // about 14 s for the whole search at 1x
+  }
+  controls();
+}
+
+// ------------------------------------------------------------------ traffic and fastest route
+function trafficLayers(now) {
+  const route = D.highlight.size > 0, sel = D.routes.filter(r => r.route === D.selected);
+  const others = D.routes.filter(r => r.route !== D.selected);
+  const grow = ease(clamp((now - revealStart) / 1100, 0, 1));
+  const pulse = (Math.sin(now / 420) + 1) / 2;
+  return [
+    new deck.SolidPolygonLayer({id: 'veil', data: [{polygon: VEIL}], getPolygon: d => d.polygon,
+      getFillColor: [248, 249, 251, route ? 170 : 0], updateTriggers: {getFillColor: route}, transitions: {getFillColor: 800}}),
+    new deck.PathLayer({id: 'others', data: others, getPath: r => r.path, getColor: [128, 134, 139, 110], getWidth: 7,
+      widthUnits: 'pixels', capRounded: true, jointRounded: true, pickable: true}),
+    new deck.PathLayer({id: 'route-glow', data: sel, getPath: r => partial(r.path, r.cum, grow), getColor: [26, 115, 232, 70],
+      getWidth: 26, widthUnits: 'pixels', capRounded: true, jointRounded: true, updateTriggers: {getPath: grow}}),
+    new deck.PathLayer({id: 'route', data: sel, getPath: r => partial(r.path, r.cum, grow), getColor: [26, 115, 232, 235],
+      getWidth: 15, widthUnits: 'pixels', capRounded: true, jointRounded: true, pickable: true, updateTriggers: {getPath: grow}}),
+    new deck.PathLayer({id: 'lanes', data: D.lanes, getPath: l => l.path,
+      getColor: l => route ? (l.on ? l.colour.concat([255]) : l.colour.concat([38])) : l.colour.concat([225]),
+      getWidth: l => route ? (l.on ? 5 : 2) : 3.5, widthUnits: 'pixels', capRounded: true, pickable: true,
+      autoHighlight: true, highlightColor: [0, 0, 0, 70], transitions: {getColor: 800, getWidth: 800},
+      updateTriggers: {getColor: version, getWidth: version}}),
+    new deck.ScatterplotLayer({id: 'cars', data: D.dots, radiusUnits: 'pixels',
+      getPosition: d => { const c = d.lane.cum, L = c[c.length - 1] || 1; return along(d.lane.path, c, (d.phase * L + clock * d.lane.kmh / 3.6) % L); },
+      getRadius: d => route ? (d.on ? 3.2 : 1.6) : 2.2,
+      getFillColor: d => route ? (d.on ? [24, 28, 36, 255] : [60, 64, 67, 40]) : [40, 44, 52, 210],
+      updateTriggers: {getPosition: clock, getRadius: version, getFillColor: version}}),
+    new deck.ScatterplotLayer({id: 'sites', data: D.sites, getPosition: s => s.position, getRadius: 4.5, radiusUnits: 'pixels',
+      getFillColor: [255, 255, 255, route ? 150 : 255], stroked: true, getLineColor: [95, 99, 104, route ? 90 : 220],
+      lineWidthMinPixels: 1.5, pickable: true, updateTriggers: {getFillColor: route, getLineColor: route}}),
+    new deck.TextLayer({id: 'times', data: D.routes, getPosition: r => r.spot, getText: r => r.time, getSize: 13,
+      fontWeight: 700, fontFamily: FONT, getColor: r => r.route === D.selected ? [255, 255, 255] : [60, 64, 67],
+      background: true, getBackgroundColor: r => r.route === D.selected ? [26, 115, 232, 255] : [255, 255, 255, 235],
+      backgroundPadding: [8, 4], getTextAnchor: 'middle', getAlignmentBaseline: 'center',
+      updateTriggers: {getColor: version, getBackgroundColor: version}}),
+    new deck.ScatterplotLayer({id: 'pulse', data: D.ends || [], getPosition: e => e.position, radiusUnits: 'pixels',
+      getRadius: 16 + 10 * pulse, filled: false, stroked: true, getLineColor: e => e.colour.concat([Math.round(170 * (1 - pulse))]),
+      lineWidthMinPixels: 3, updateTriggers: {getRadius: pulse, getLineColor: pulse}}),
+    new deck.ScatterplotLayer({id: 'ends', data: D.ends || [], getPosition: e => e.position, getRadius: 14, radiusUnits: 'pixels',
+      getFillColor: e => e.colour, stroked: true, getLineColor: [255, 255, 255], lineWidthMinPixels: 3}),
+    new deck.TextLayer({id: 'end-tags', data: D.ends || [], getPosition: e => e.position, getText: e => e.tag, getSize: 15,
+      fontWeight: 800, fontFamily: FONT, getColor: [255, 255, 255], getTextAnchor: 'middle', getAlignmentBaseline: 'center'}),
+  ];
+}
+
+// ------------------------------------------------------------------ search replay
+const EARLY = [255, 204, 128], LATE = [239, 108, 0];
+function searchLayers(now) {
+  if (D.kind !== 'search') return siteLayers();
+  const N = D.N, i = Math.floor(t), p = t - i;
+  const explored = [], trails = [], growing = [];
+  for (let j = 0; j < Math.min(i, N); j++) {
+    const s = D.steps[j], age = t - (j + 1);
+    explored.push({position: D.where[s.site], order: j + 1, colour: mix(EARLY, LATE, N > 1 ? j / (N - 1) : 1),
+                   label: s.site + ' · ' + pretty(D.names[s.site]) + ' (explored ' + (j + 1) + ')'});
+    s.children.forEach(c => { const r = D.road[s.site + ',' + c]; if (r) trails.push({path: r.path, age: age}); });
+  }
+  let current = null;
+  if (i < N) {
+    const s = D.steps[i];
+    current = {position: D.where[s.site], p: p};
+    s.children.forEach(c => { const r = D.road[s.site + ',' + c]; if (r) growing.push({path: partial(r.path, r.cum, ease(clamp(p * 1.25, 0, 1)))}); });
+  }
+  const done = t >= N;
+  if (done && finishedAt === null) finishedAt = now;
+  const q = done ? ease(clamp((now - finishedAt) / 1400, 0, 1)) : 0;
+  const fade = 1 - .55 * q, pulse = (Math.sin(now / 160) + 1) / 2;
+  return [
+    new deck.PathLayer({id: 'roads', data: D.roads, getPath: r => r.path, getColor: [112, 117, 122, 120], getWidth: 2.2,
+      widthUnits: 'pixels', pickable: true}),
+    new deck.PathLayer({id: 'trails', data: trails, getPath: d => d.path, widthUnits: 'pixels', capRounded: true,
+      getColor: d => mix([255, 152, 0], [255, 214, 153], clamp(d.age / 12, 0, 1)).concat([Math.round((220 - 90 * clamp(d.age / 12, 0, 1)) * fade)]),
+      getWidth: d => 3 + 2.5 * (1 - clamp(d.age / 6, 0, 1)), updateTriggers: {getColor: [t, q], getWidth: t}}),
+    new deck.PathLayer({id: 'growing', data: growing, getPath: d => d.path, getColor: [255, 109, 0, 255], getWidth: 5.5,
+      widthUnits: 'pixels', capRounded: true, updateTriggers: {getPath: t}}),
+    new deck.PathLayer({id: 'path-glow', data: done && D.pathRoad ? [D.pathRoad] : [], getPath: r => partial(r.path, r.cum, q),
+      getColor: [26, 115, 232, 80], getWidth: 24, widthUnits: 'pixels', capRounded: true, jointRounded: true, updateTriggers: {getPath: q}}),
+    new deck.PathLayer({id: 'path', data: done && D.pathRoad ? [D.pathRoad] : [], getPath: r => partial(r.path, r.cum, q),
+      getColor: [26, 115, 232, 255], getWidth: 9, widthUnits: 'pixels', capRounded: true, jointRounded: true, updateTriggers: {getPath: q}}),
+    new deck.ScatterplotLayer({id: 'sites', data: D.sites, getPosition: s => s.position, getRadius: 4.5, radiusUnits: 'pixels',
+      getFillColor: [255, 255, 255], stroked: true, getLineColor: [95, 99, 104], lineWidthMinPixels: 1.5, pickable: true}),
+    new deck.ScatterplotLayer({id: 'explored', data: explored, getPosition: e => e.position, radiusUnits: 'pixels', getRadius: 10,
+      getFillColor: e => e.colour.concat([Math.round(255 * fade)]), stroked: true, getLineColor: [255, 255, 255, Math.round(255 * fade)],
+      lineWidthMinPixels: 1.5, pickable: true, updateTriggers: {getFillColor: q, getLineColor: q}}),
+    new deck.TextLayer({id: 'order', data: explored, getPosition: e => e.position, getText: e => String(e.order), getSize: 10.5,
+      fontWeight: 700, fontFamily: FONT, getColor: [255, 255, 255, Math.round(255 * fade)], getTextAnchor: 'middle',
+      getAlignmentBaseline: 'center', updateTriggers: {getColor: q}}),
+    new deck.ScatterplotLayer({id: 'current', data: current ? [current] : [], getPosition: e => e.position, radiusUnits: 'pixels',
+      getRadius: e => 12 * pop(clamp(e.p * 2.4, 0, 1)), getFillColor: [255, 109, 0], stroked: true, getLineColor: [255, 255, 255],
+      lineWidthMinPixels: 2, updateTriggers: {getRadius: t}}),
+    new deck.ScatterplotLayer({id: 'ring', data: current ? [current] : [], getPosition: e => e.position, radiusUnits: 'pixels',
+      getRadius: 17 + 7 * pulse, filled: false, stroked: true, getLineColor: [123, 31, 162, Math.round(120 + 135 * (1 - pulse))],
+      lineWidthMinPixels: 3, updateTriggers: {getRadius: pulse, getLineColor: pulse}}),
+    ...endLayers(),
+  ];
+}
+function siteLayers() {
+  return [new deck.ScatterplotLayer({id: 'sites', data: D.sites, getPosition: s => s.position, getRadius: 5, radiusUnits: 'pixels',
+    getFillColor: [255, 255, 255], stroked: true, getLineColor: [95, 99, 104], lineWidthMinPixels: 1.5, pickable: true}), ...endLayers()];
+}
+function endLayers() {
+  return [new deck.ScatterplotLayer({id: 'ends', data: D.ends || [], getPosition: e => e.position, getRadius: 14, radiusUnits: 'pixels',
+      getFillColor: e => e.colour, stroked: true, getLineColor: [255, 255, 255], lineWidthMinPixels: 3}),
+    new deck.TextLayer({id: 'end-tags', data: D.ends || [], getPosition: e => e.position, getText: e => e.tag, getSize: 15,
+      fontWeight: 800, fontFamily: FONT, getColor: [255, 255, 255], getTextAnchor: 'middle', getAlignmentBaseline: 'center'})];
+}
+function status() {
+  const N = D.N, i = Math.floor(t);
+  if (i < N) {
+    const s = D.steps[i];
+    return 'Exploring <b>' + pretty(D.names[s.site]) + '</b> (' + s.site + ') · looking at ' + s.children.length +
+      ' road' + (s.children.length === 1 ? '' : 's') + ' · step ' + (i + 1) + ' of ' + N;
+  }
+  if (!D.path.length) return 'No path from A to B.';
+  return '<b>Found it:</b> ' + D.distance.toFixed(2) + ' km after exploring ' + N + ' intersections' +
+    (D.truncated ? ' (the replay shows the first ' + N + ')' : '');
+}
+
+// ------------------------------------------------------------------ animation loop and controls
+function frame(now) {
+  const dt = last === null ? 0 : Math.min(.1, (now - last) / 1000);
+  last = now;
+  if (D) {
+    if (carsPlaying) clock += dt * 60;                         // cars at 60x real time
+    if (D.kind === 'search' && searchPlaying) {
+      t = Math.min(D.N + 1, t + dt * rate * speed);
+      if (t >= D.N + 1) searchPlaying = false;
+    }
+    const layers = D.kind === 'search' || D.kind === 'search-start' ? searchLayers(now) : trafficLayers(now);
+    deckgl.setProps({layers: base.concat(layers)});
+    if (D.kind === 'search') {
+      $('status').innerHTML = status();
+      $('scrub').value = String(t / (D.N + 1));
+      $('play').textContent = searchPlaying ? '❚❚' : '▶';
+    }
+  }
+  requestAnimationFrame(frame);
+}
+function controls() {
+  const search = D.kind === 'search', traffic = D.kind === 'fastest' && (D.lanes || []).length > 0;
+  $('player').classList.toggle('hidden', !search);
+  $('searchlegend').classList.toggle('hidden', !search);
+  $('carbtn').classList.toggle('hidden', !traffic);
+  $('legend').classList.toggle('hidden', !traffic);
+  if (traffic) {
+    $('legend').innerHTML = '<b>Predicted traffic</b> · dots are cars<br><span class="sw" style="background:#34a853"></span>free-flowing' +
+      '<span class="sw" style="background:#f5a623"></span>busy<span class="sw" style="background:#ea4335"></span>slow' +
+      (D.routes.length ? '<br><span class="sw" style="background:#1a73e8;height:8px"></span>your route, both directions lit' +
+       (D.routes.length > 1 ? '<br><span class="sw" style="background:#9aa0a6;height:8px"></span>other options' : '') : '');
+  }
+}
+$('carbtn').onclick = () => { carsPlaying = !carsPlaying; $('carbtn').textContent = carsPlaying ? '❚❚ Pause cars' : '▶ Play cars'; };
+$('play').onclick = () => { if (!searchPlaying && t >= D.N + 1) { t = 0; finishedAt = null; } searchPlaying = !searchPlaying; };
+$('restart').onclick = () => { t = 0; finishedAt = null; searchPlaying = true; };
+$('scrub').oninput = e => { searchPlaying = false; t = Number(e.target.value) * (D.N + 1); if (t < D.N) finishedAt = null; };
+[.5, 1, 2, 4].forEach(v => {
+  const b = document.createElement('button');
+  b.className = 'chip' + (v === 1 ? ' on' : ''); b.textContent = v + '×';
+  b.onclick = () => { speed = v; [...$('speeds').children].forEach(c => c.classList.toggle('on', c === b)); };
+  $('speeds').appendChild(b);
+});
+send('streamlit:componentReady', {apiVersion: 1});
+send('streamlit:setFrameHeight', {height: height});
+</script>
+</body>
+</html>
