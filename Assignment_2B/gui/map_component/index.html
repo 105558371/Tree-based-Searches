@@ -65,6 +65,7 @@ window.addEventListener('message', e => { if (e.data && e.data.type === 'streaml
 
 // ------------------------------------------------------------------ helpers
 const FONT = 'Source Sans Pro, Roboto, Arial, sans-serif';
+const CHARS = Array.from({length: 95}, (_, i) => String.fromCharCode(32 + i)).concat(['→', '·']);   // labels use → and ·
 const $ = id => document.getElementById(id);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;          // ease in-out cubic
@@ -187,12 +188,14 @@ function render(args) {
 // ------------------------------------------------------------------ traffic and fastest route
 function arrows(route, mpp) {              // direction arrows on the route's lanes, and on every lane when zoomed in
   const close = zoom >= 14.5, key = version + '|' + zoom.toFixed(2) + '|' + route;
+  const every = Math.max(1, Math.round(Math.pow(2, 14.5 - zoom)));      // fewer arrows when zoomed out
   if (arrowCache.key === key) return arrowCache.data;
   const out = [];
   D.lanes.forEach(l => {
     if (route ? !l.on : !close) return;
     const w = laneWidth(l, route);
-    l.arrows.forEach(s => {
+    l.arrows.forEach((s, k) => {
+      if (k % every) return;
       const a = alongDir(l.path, l.cum, s);
       out.push({position: leftOf(a, SIDE * w * mpp), angle: Math.atan2(a.uy, a.ux) * 180 / Math.PI,
                 size: route ? 13 : 14, colour: route ? [255, 255, 255, 255] : l.colour.map(v => Math.round(v * .5)).concat([255])});
@@ -218,7 +221,8 @@ function trafficLayers(now) {
       getWidth: 21, widthUnits: 'pixels', capRounded: true, jointRounded: true, pickable: true, updateTriggers: {getPath: grow}}),
     new deck.PathLayer({id: 'lanes', data: D.lanes, getPath: l => l.path,
       getColor: l => route ? (l.on ? l.colour.concat([255]) : l.colour.concat([38])) : l.colour.concat([225]),
-      getWidth: l => laneWidth(l, route), widthUnits: 'pixels', capRounded: true, pickable: true,
+      getWidth: l => laneWidth(l, route), widthUnits: 'pixels', capRounded: true, jointRounded: true, miterLimit: 2,
+      pickable: true,
       extensions: [new deck.PathStyleExtension({offset: true})], getOffset: -SIDE,
       autoHighlight: true, highlightColor: [0, 0, 0, 70], transitions: {getColor: 800, getWidth: 800},
       updateTriggers: {getColor: version, getWidth: version}}),
@@ -234,11 +238,12 @@ function trafficLayers(now) {
     new deck.ScatterplotLayer({id: 'sites', data: D.sites, getPosition: s => s.position, getRadius: 4.5, radiusUnits: 'pixels',
       getFillColor: [255, 255, 255, route ? 150 : 255], stroked: true, getLineColor: [95, 99, 104, route ? 90 : 220],
       lineWidthMinPixels: 1.5, pickable: true, updateTriggers: {getFillColor: route, getLineColor: route}}),
-    new deck.TextLayer({id: 'times', data: D.routes, getPosition: r => r.spot, getText: r => r.time, getSize: 13,
-      fontWeight: 700, fontFamily: FONT, getColor: r => r.route === D.selected ? [255, 255, 255] : [60, 64, 67],
-      background: true, getBackgroundColor: r => r.route === D.selected ? [26, 115, 232, 255] : [255, 255, 255, 235],
-      backgroundPadding: [8, 4], getTextAnchor: 'middle', getAlignmentBaseline: 'center',
-      updateTriggers: {getColor: version, getBackgroundColor: version}}),
+    new deck.TextLayer({id: 'times', data: D.labels || [], getPosition: d => d.position, getText: d => d.text,
+      getPixelOffset: d => d.offset, getSize: 14, fontWeight: 700, fontFamily: FONT, characterSet: CHARS,
+      getColor: d => d.forward ? [255, 255, 255] : [26, 115, 232], background: true,
+      getBackgroundColor: d => d.forward ? [26, 115, 232, 255] : [255, 255, 255, 250], backgroundPadding: [10, 6],
+      getTextAnchor: d => d.anchor, getAlignmentBaseline: d => d.baseline,
+      updateTriggers: {getText: version, getPixelOffset: version, getTextAnchor: version, getAlignmentBaseline: version}}),
     new deck.ScatterplotLayer({id: 'pulse', data: D.ends || [], getPosition: e => e.position, radiusUnits: 'pixels',
       getRadius: 16 + 10 * pulse, filled: false, stroked: true, getLineColor: e => e.colour.concat([Math.round(170 * (1 - pulse))]),
       lineWidthMinPixels: 3, updateTriggers: {getRadius: pulse, getLineColor: pulse}}),
@@ -352,8 +357,8 @@ function controls() {
     $('legend').innerHTML = '<b>Predicted traffic</b> · dots are cars<br><span class="sw" style="background:#34a853"></span>free-flowing' +
       '<span class="sw" style="background:#f5a623"></span>busy<span class="sw" style="background:#ea4335"></span>slow' +
       '<br><b>›</b> each road has a lane per direction, cars keep left; arrows show the way (zoom in to see them all)' +
-      (D.routes.length ? '<br><span class="sw" style="background:#1a73e8;height:8px"></span>your route, both directions lit' +
-       (D.routes.length > 1 ? '<br><span class="sw" style="background:#9aa0a6;height:8px"></span>other options' : '') : '');
+      (D.routes.length ? '<br><span class="sw" style="background:#1a73e8;height:8px"></span>your route, both directions lit, ' +
+       'with the time each way' : '');
   }
 }
 $('carbtn').onclick = () => { carsPlaying = !carsPlaying; $('carbtn').textContent = carsPlaying ? '❚❚ Pause cars' : '▶ Play cars'; };

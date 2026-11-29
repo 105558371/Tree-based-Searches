@@ -58,6 +58,22 @@ def label_spots(paths, selected):
     return spots
 
 
+def direction_labels(coords, forward, back, gap_px=22):
+    """The two time labels of a route, at its middle, each beside its own lane: "A -> B" on the left of the
+    A -> B direction (Australia drives on the left), "B -> A" on the other side. Offsets are screen pixels
+    (x right, y down); each label is anchored on its own side so the two never overlap."""
+    mid, a, b = along(coords, .5), along(coords, .45), along(coords, .55)
+    dx, dy = (b[0] - a[0]) * math.cos(math.radians(mid[1])), b[1] - a[1]
+    norm = math.hypot(dx, dy) or 1.0
+    left = [round(-dy / norm * gap_px, 1), round(-dx / norm * gap_px, 1)]
+    def label(text, offset, forward):
+        x, y = offset
+        return {"position": mid, "text": text, "offset": offset, "forward": forward,
+                "anchor": "end" if x < -4 else "start" if x > 4 else "middle",
+                "baseline": "bottom" if y < -4 else "top" if y > 4 else "center"}
+    return [label(forward, left, True), label(back, [-left[0], -left[1]], False)]
+
+
 def map_data(sites, origin=None, destination=None, routes=(), selected=0, links=None, shortest=None, speed_limit=60.0,
              basemap=True, focus=None, site_flows=None, kind="map"):
     """routes: [{coords, minutes, km}]; links: {(a, b): {path, kmh, veh_h, minutes, km, label}};

@@ -191,7 +191,7 @@ def fastest_tab(cfg, dataset, sites, days, graph):
         shortest = routing.describe(graph, path, costs, details, values["speed"], values["delay"]) if path else None
 
     left, right = st.columns([2.55, 1], gap="medium")
-    picked = 0
+    picked, back = 0, None
     with right:
         if origin is None or destination is None:
             st.markdown(f"#### Traffic at {clock}")
@@ -208,16 +208,22 @@ def fastest_tab(cfg, dataset, sites, days, graph):
         elif not routes:
             st.info("There is no road route from A to B in this direction.")
         else:
-            picked = route_card(routes, shortest, when, values)
+            picked, back = route_card(routes, shortest, when, values,
+                                      lambda path: way_back(graph, prediction, costs, details, path, values))
     with left:
+        # only the chosen route is drawn: its roads light up in both directions, everything else dims, and two
+        # numbers give the time A -> B and back B -> A, each beside its own lane
         lines = [dict(coords=r["geometry"] or sites.set_index("site_id").loc[list(r["site_ids"]), ["lon", "lat"]]
-                      .values.tolist(), minutes=r["travel_time_seconds"] / 60, km=r["distance_km"]) for r in routes]
-        data = traffic_map.map_data(sites, origin, destination, lines, picked, links, speed_limit=values["speed"],
+                      .values.tolist(), minutes=r["travel_time_seconds"] / 60, km=r["distance_km"]) for r in routes[picked:picked + 1]]
+        data = traffic_map.map_data(sites, origin, destination, lines, 0, links, speed_limit=values["speed"],
                                     site_flows=prediction.snapshot(15), kind="fastest")
-        if routes:      # the chosen route's roads light up in both directions; everything else dims
+        if routes:
             path = routes[picked]["site_ids"]
             data["highlight"] = [f"{a},{b}" for x, y in zip(path, path[1:]) for a, b in ((x, y), (y, x))]
             data["routeKey"] = f"{origin}>{destination}:{picked}:{'-'.join(map(str, path))}"
+            data["labels"] = traffic_map.direction_labels(
+                lines[0]["coords"], f"A → B · {routes[picked]['travel_time_seconds'] / 60:.1f} min",
+                f"B → A · {back['travel_time_seconds'] / 60:.1f} min" if back else "B → A · no road back")
         show_map(data, "fastest_map", origin, destination)
     if routes:
         row = routes[picked]
@@ -238,8 +244,21 @@ def fastest_tab(cfg, dataset, sites, days, graph):
             st.dataframe(pd.DataFrame(row["edge_details"]), hide_index=True)
 
 
-def route_card(routes, shortest, when, values):
-    """The result next to the map: time, arrival, distance, route options. Returns the chosen route."""
+def way_back(graph, prediction, costs, details, path, values):
+    """The trip back from B to A: along the same roads when every one of them runs both ways (the map lights both
+    directions of the route), otherwise the fastest way back. None when there is no road back."""
+    back = tuple(reversed(path))
+    if all(e in graph for e in zip(back, back[1:])):
+        return routing.describe(graph, back, costs, details, values["speed"], values["delay"]) | {"same_roads": True}
+    approaches = ds.approaches() if values["per_approach"] else None
+    fastest = routing.routes(graph, prediction, path[-1], path[0], 1, approaches=approaches, algorithm=values["method"],
+                             speed_limit=values["speed"], delay=values["delay"], flow_site=values["flow_site"])
+    return fastest[0] | {"same_roads": False} if fastest else None
+
+
+def route_card(routes, shortest, when, values, back_of):
+    """The result next to the map: time there and back, arrival, distance, route options.
+    Returns the chosen route and the trip back."""
     best = routes[0]
     def option(i):
         r = routes[i]
@@ -248,18 +267,21 @@ def route_card(routes, shortest, when, values):
     picked = st.radio("Route options", list(range(len(routes))), format_func=option, key="route_choice") \
         if len(routes) > 1 else 0
     row = routes[picked]
+    back = back_of(row["site_ids"])
     minutes = row["travel_time_seconds"] / 60
     arrive = when + pd.Timedelta(seconds=row["travel_time_seconds"])
+    back_text = (f"B → A: {back['travel_time_seconds'] / 60:.1f} min" + ("" if back["same_roads"] else " (other roads)")
+                 if back else "B → A: no road back")
     st.markdown(f"<div class='card'><div class='muted'>{'Fastest route' if picked == 0 else f'Route {picked + 1}'}"
-                f"</div><div class='big'>{minutes:.1f} min</div><div class='muted'>{row['distance_km']:.2f} km · "
-                f"leave {when:%H:%M}, arrive about {arrive:%H:%M}</div></div>", unsafe_allow_html=True)
+                f" · A → B</div><div class='big'>{minutes:.1f} min</div><div class='muted'>{row['distance_km']:.2f} km · "
+                f"leave {when:%H:%M}, arrive about {arrive:%H:%M}<br>{back_text}</div></div>", unsafe_allow_html=True)
     delay = (row["travel_time_seconds"] - row["free_flow_seconds"]) / 60
     st.caption(f"Traffic adds {delay:.1f} min compared with empty roads.")
     if picked == 0 and shortest and tuple(shortest["site_ids"]) != tuple(best["site_ids"]):
         st.success(f"Avoids traffic: the shortest road path ({shortest['distance_km']:.2f} km) would take "
                    f"{shortest['travel_time_seconds'] / 60:.1f} min right now, "
                    f"{(shortest['travel_time_seconds'] - best['travel_time_seconds']) / 60:.1f} min longer.")
-    return picked
+    return picked, back
 
 
 # ---------------------------------------------------------------- tab 2: shortest-path search

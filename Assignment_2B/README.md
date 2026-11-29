@@ -34,8 +34,9 @@ animates every change instead of reloading:
   shows the traffic the model predicts for that time: every road is two lanes, one per direction (each on its
   left-hand side, a fixed gap apart at any zoom, with arrows showing the direction), coloured by the speed that traffic allows (green free-flowing, orange busy, red slow), with
   moving dots for the cars (more dots = more cars). The panel beside it lists the slowest roads. Choose **From (A)**
-  and **To (B)**: the map flies to the trip, everything else dims, and the fastest route is drawn from A to B with
-  its roads lit in both directions; beside it the travel time, arrival time, distance, up
+  and **To (B)**: the map flies to the trip, everything else dims, and only the fastest route is drawn, from A to B,
+  with its roads lit in both directions and just two numbers on the map: the time A -> B and the time back B -> A
+  on the same roads, each next to its own lane. Beside the map: the travel time, arrival time, distance, up
   to four alternatives, how much the traffic adds, and (when it differs) how much longer the shortest road path
   would take. Turn-by-turn directions and the calculation are in expanders.
 - **🔍 Shortest-path search.** No traffic: pick A, B and one of the six Assignment A methods (A*, uniform-cost,

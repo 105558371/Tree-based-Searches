@@ -25,12 +25,15 @@ def test_fastest_route_tab(ui):
     assert card(app) == "4.0 min" and "3.00 km · leave 03:00" in text(app)
     assert "arrive about 03:04" in text(app)
     shown = maps(app, "fastest")[0]
-    assert [r["route"] for r in shown["routes"]] == [0, 1] and shown["selected"] == 0
+    # only the chosen route is drawn, with two numbers: A -> B and back (the fixture's roads run one way only)
+    assert len(shown["routes"]) == 1 and [l["text"] for l in shown["labels"]] == ["A → B · 4.0 min", "B → A · no road back"]
+    one, other = shown["labels"]                                  # one each side of the road, anchored apart
+    assert one["offset"] == [-v for v in other["offset"]] and {one["anchor"], other["anchor"]} == {"start", "end"}
     # the chosen route's roads light up in both directions (everything else dims); the map flies only for a new trip
     assert set(shown["highlight"]) == {"2000,2100", "2100,2000", "2100,3002", "3002,2100"} and shown["fit"] == "2000>3002"
     app.radio(key="route_choice").set_value(1).run()
     shown = maps(app, "fastest")[0]
-    assert card(app) == "4.5 min" and shown["selected"] == 1 and "2200,2000" in shown["highlight"]
+    assert card(app) == "4.5 min" and shown["labels"][0]["text"] == "A → B · 4.5 min" and "2200,2000" in shown["highlight"]
     assert "**2200**" in text(app)                 # turn-by-turn directions of route 2 go via 2200
     # swapping: the fixture's roads only run towards 3002
     next(b for b in app.button if b.key == "swap").click().run()
