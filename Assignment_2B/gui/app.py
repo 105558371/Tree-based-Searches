@@ -278,4 +278,4 @@ if __name__ == "__main__":
             from replay_ui import render
         finally:
             sys.path.pop(0)
-        render(build_deck)
+        render()

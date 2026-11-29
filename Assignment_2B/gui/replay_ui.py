@@ -2,11 +2,10 @@
 import json
 
 import altair as alt
-import numpy as np
 import pandas as pd
-import pydeck as pdk
 import streamlit as st
 
+import traffic_map
 from services import data_service as ds, metrics_service as metrics, model_service as models, routing_service as routing
 
 PAGES = ("Route Guidance", "Traffic Forecast", "Model Evaluation")
@@ -73,9 +72,9 @@ def interval_text(bounds):
 
 
 def site_label(sites):
-    """'2000 · WARRIGAL_RD/TOORAK_RD' for site selectors (number only if the name is unknown)."""
+    """'2000 · Warrigal Rd / Toorak Rd' for site selectors (number only if the name is unknown)."""
     names = dict(zip(sites.site_id, sites["name"]))
-    return lambda s: f"{s} · {names[s]}" if names.get(s) else str(s)
+    return lambda s: f"{s} · {pretty(names[s])}" if names.get(s) else str(s)
 
 
 def travel_settings(cfg):
@@ -109,35 +108,51 @@ def save_defaults(values):
     replay.write_text(json.dumps(b, indent=2) + "\n")
 
 
-def predicted_speeds(forecast, per_approach, speed_limit):
-    """Site -> (speed km/h on a road into it, flow veh/h used) for the departure slot, as the router computes it."""
-    approaches = ds.approaches() if per_approach else {}
-    out = {}
-    for site, flow in forecast.snapshot(15).items():
-        hourly = 4 * float(flow) / approaches.get(site, 1)
-        out[site] = (routing.flow_to_speed(hourly, speed_limit), hourly)
-    return out
+def pretty(name):
+    """'WARRIGAL_RD/TOORAK_RD' -> 'Warrigal Rd / Toorak Rd'."""
+    return " / ".join(part.replace("_", " ").title() for part in str(name).split("/")) if name else ""
 
 
-def road_page(cfg, dataset, sites, days, build_deck):
+def speed_word(kmh, limit):
+    """Traffic in plain words, with the map's colour."""
+    return ("🟢 free-flowing" if kmh >= 0.9 * limit else "🟠 busy" if kmh >= 0.75 * limit else "🔴 slow")
+
+
+HOW_IT_WORKS = """
+**1. Predict the traffic.** For the time you leave, the chosen model (LSTM, GRU or STAEformer) predicts how many
+vehicles will pass each of the 40 SCATS intersections in the next 15 minutes.
+
+**2. Turn traffic into travel time.** More vehicles on a road means a lower speed (the flow-speed curve, at most the
+speed limit), plus a delay at every intersection. So every road gets a travel time *for that moment*.
+
+**3. Search for the fastest route.** The Assignment A search (A* by default) looks for the route with the smallest
+total travel time, and Yen's method lists the next-best alternatives. On its own, Assignment A finds the **shortest**
+route by distance; with the predicted traffic it finds the **fastest** one. The map shows both.
+"""
+
+
+def road_page(cfg, dataset, sites, days):
     ids = list(sites.site_id)
-    label = site_label(sites)
+    names = dict(zip(sites.site_id, sites["name"]))
+    label = lambda s: f"{s} · {pretty(names.get(s))}" if names.get(s) else str(s)
     def swap():
         st.session_state.start_site, st.session_state.end_site = st.session_state.end_site, st.session_state.start_site
     for key, default in [("start_site", cfg["default_origin"]), ("end_site", cfg["default_destination"])]:
         if st.session_state.get(key) not in ids:
             st.session_state[key] = default if default in ids else ids[0]
-    st.sidebar.subheader("Trip")
-    o = st.sidebar.selectbox("Origin (SCATS site)", ids, key="start_site", format_func=label)
-    d = st.sidebar.selectbox("Destination (SCATS site)", ids, key="end_site", format_func=label)
+    st.sidebar.subheader("1 · Where")
+    o = st.sidebar.selectbox("From", ids, key="start_site", format_func=label, help="SCATS intersection to start at")
+    d = st.sidebar.selectbox("To", ids, key="end_site", format_func=label, help="SCATS intersection to go to")
     st.sidebar.button("Swap origin and destination", on_click=swap)
-    st.sidebar.subheader("Departure and prediction")
+    st.sidebar.subheader("2 · When, and which prediction")
     when, model, runs = replay_controls(dataset, cfg, days)
-    st.sidebar.subheader("Route search")
+    st.sidebar.subheader("3 · Route search")
     codes = list(routing.ALGORITHMS)
-    algorithm = st.sidebar.selectbox("Search algorithm (Part A)", codes, key="algorithm",
+    algorithm = st.sidebar.selectbox("Search method (from Assignment A)", codes, key="algorithm",
                                      index=codes.index(cfg.get("search_algorithm", "AS")),
-                                     format_func=lambda c: f"{routing.ALGORITHMS[c][0]} ({c})")
+                                     format_func=lambda c: f"{routing.ALGORITHMS[c][0]} ({c})",
+                                     help="A* and uniform-cost search always find the fastest route; greedy best-first "
+                                          "is quick but not guaranteed; BFS and IDA* find the fewest roads; DFS any route.")
     k = st.sidebar.slider("Number of routes", 1, 5, cfg["k_routes"])
     compare = st.sidebar.multiselect("Also compare models", [r for r in runs if r != model], format_func=metrics.label)
     speed, delay, flow_site, per_approach, basemap = travel_settings(cfg)
@@ -149,8 +164,9 @@ def road_page(cfg, dataset, sites, days, build_deck):
                        "time": f"{when:%H:%M}", f"model_{dataset}": model})
         st.sidebar.success("Saved to config.json and replay.json")
 
-    st.markdown(f"**{label(o)}** → **{label(d)}**  \n"
-                f"Departing {when:%A %d %B %Y, %H:%M} · {metrics.label(model)} · {routing.ALGORITHMS[algorithm][0]}")
+    st.markdown(f"#### {label(o)}  →  {label(d)}")
+    st.caption(f"Leaving {when:%A %d %B %Y at %H:%M} · traffic predicted by {metrics.label(model)} · "
+               f"route search: {routing.ALGORITHMS[algorithm][0]} (Assignment A)")
     reasons = [models.availability(dataset, r, cfg) for r in [model, *compare]]
     try:
         graph = routing.road_graph(cfg, sites)
@@ -158,8 +174,8 @@ def road_page(cfg, dataset, sites, days, build_deck):
         reasons.append(f"Directed road graph unavailable. {exc}")
         graph = None
     positions = {int(r.site_id): (float(r.lat), float(r.lon)) for r in sites.itertuples()}
+    approaches = ds.approaches() if per_approach else None
     def calculate():
-        approaches = ds.approaches() if per_approach else None
         out = {}
         for r in [model, *compare]:
             f = models.forecast(dataset, r, when, cfg)
@@ -170,72 +186,106 @@ def road_page(cfg, dataset, sites, days, build_deck):
     result = action("Find Routes", (dataset, when, model, tuple(compare), o, d, k, algorithm, speed, delay, flow_site,
                      per_approach),
                     " ".join(dict.fromkeys(r for r in reasons if r)), calculate, button_area=st)
-    left, center, right = st.columns([1.15, 2.6, 1.15])
-    left.subheader("Routes")
-    right.subheader("Summary")
     if result is None:
-        center.pydeck_chart(build_deck(sites, o, d, [], basemap=basemap), height=560)
-        center.caption("Grey dots = SCATS sites (hover for names) · A = origin · B = destination. "
-                       "Choose the trip and settings on the left, then Find Routes.")
+        with st.expander("How does TBRGS choose a route?", expanded=True):
+            st.markdown(HOW_IT_WORKS)
+        st.iframe(traffic_map.traffic_map(sites, o, d, basemap=basemap, speed_limit=speed, height=520), height=530)
+        st.caption("White dots = SCATS intersections (hover for names) · A = start · B = destination. "
+                   "Choose the trip on the left, then press Find Routes to see the predicted traffic and routes.")
         return
     if not result[model][1]:
-        center.info("No directed path between these sites.")
+        st.info("No directed path from A to B: the road network has no route between these sites in this direction.")
         return
-    shown = left.radio("Model", list(result), format_func=metrics.label, horizontal=True) if compare else model
+    shown = st.radio("Model", list(result), format_func=metrics.label, horizontal=True) if compare else model
     forecast, routes = result[shown]
-    best = routes[0]["travel_time_seconds"]
-    def route_label(i):
-        row = routes[i]
-        suffix = "Fastest" if i == 0 else f"+{(row['travel_time_seconds'] - best) / 60:.1f} min"
-        return f"{row['travel_time_seconds']/60:.1f} min ({row['distance_km']:.2f} km) · {suffix}"
-    picked = left.radio("Route", list(range(len(routes))), format_func=route_label)
-    row = routes[picked]
+    graph, costs, details, links = traffic_links(cfg, sites, forecast, 15, speed, delay, flow_site, per_approach)
     pos = sites.set_index("site_id")[["lon", "lat"]]
-    lines = [dict(coords=r["geometry"] or pos.loc[list(r["site_ids"])].values.tolist(),
-                  minutes=r["travel_time_seconds"]/60, km=r["distance_km"], schematic=r["geometry"] is None)
-             for r in routes]
-    with center:
-        st.pydeck_chart(build_deck(sites, o, d, lines, picked, basemap=basemap,
-                                   speeds=predicted_speeds(forecast, per_approach, speed)), height=560)
-        st.caption("A = origin · B = destination · Blue = selected route · Grey = alternatives · Each site is coloured by "
-                   f"the speed its predicted flow gives: green ≥ {0.9*speed:.0f} km/h, amber "
-                   f"{0.75*speed:.0f}–{0.9*speed:.0f}, red < {0.75*speed:.0f} (hover for flow and speed).")
-    with right:
-        st.metric("Est. travel time", f"{row['travel_time_seconds']/60:.1f} min")
-        st.metric("Distance", f"{row['distance_km']:.2f} km")
-        st.metric("SCATS sites on route", len(row["site_ids"]))
-        st.caption(f"{metrics.label(shown)} · {row['algorithm']} · {interval_text(row['target_interval'])}")
+    line = lambda r: r["geometry"] or pos.loc[list(r["site_ids"])].values.tolist()
+    shortest_path = routing.shortest_distance(graph, o, d, algorithm, positions) if o != d else None
+    shortest = routing.describe(graph, shortest_path, costs, details, speed, delay) if shortest_path else None
+    best = routes[0]
+
+    # headline numbers and one plain sentence
+    left, right = st.columns([1.05, 2.6], gap="medium")
+    with left:
+        def route_label(i):
+            row = routes[i]
+            tag = "fastest" if i == 0 else f"+{(row['travel_time_seconds'] - best['travel_time_seconds']) / 60:.1f} min"
+            return f"Route {i + 1} · {row['travel_time_seconds']/60:.1f} min · {row['distance_km']:.2f} km ({tag})"
+        picked = st.radio("Route", list(range(len(routes))), format_func=route_label)
+        row = routes[picked]
+        a, b = st.columns(2)
+        a.metric("Travel time", f"{row['travel_time_seconds']/60:.1f} min")
+        b.metric("Distance", f"{row['distance_km']:.2f} km")
+        traffic_delay = (row["travel_time_seconds"] - row["free_flow_seconds"]) / 60
+        a.metric("Delay from traffic", f"+{traffic_delay:.1f} min", help="Compared with the same route on empty roads "
+                 f"({row['free_flow_seconds']/60:.1f} min: speed limit plus {delay:.0f} s per intersection)")
+        b.metric("Intersections", len(row["site_ids"]) - 1)
         if o == d:
-            st.info("Origin equals destination. No travel required.")
+            st.info("Start and destination are the same intersection: no travel needed.")
+        elif shortest and tuple(shortest["site_ids"]) == tuple(best["site_ids"]):
+            st.success(f"**Fastest = shortest here.** Route 1 is also the shortest by distance "
+                       f"({shortest['distance_km']:.2f} km), so the traffic does not change the choice at this time.")
+        elif shortest:
+            extra = (shortest["travel_time_seconds"] - best["travel_time_seconds"]) / 60
+            st.info(f"**Why not the shortest road?** The shortest route by distance ({shortest['distance_km']:.2f} km, "
+                    f"the purple dashed line; what Assignment A finds without traffic) would take "
+                    f"**{shortest['travel_time_seconds']/60:.1f} min** in the predicted traffic, {extra:.1f} min longer "
+                    f"than route 1 ({best['distance_km']:.2f} km).")
         if compare:
+            st.caption("Fastest route per model")
             st.dataframe([{"Model": metrics.label(r), "Fastest (min)": round(group[1][0]["travel_time_seconds"]/60, 1)}
                           for r, group in result.items() if group[1]], hide_index=True)
-    st.subheader(f"All {len(routes)} routes")
-    st.dataframe(pd.DataFrame([{
-        "Route": i + 1, "Travel time (min)": round(r["travel_time_seconds"] / 60, 1),
-        "Distance (km)": round(r["distance_km"], 2), "Intersections": len(r["site_ids"]) - 1,
-        "Path (SCATS sites)": " → ".join(map(str, r["site_ids"]))} for i, r in enumerate(routes)]), hide_index=True)
-    with st.expander(f"Route {picked + 1}: travel time of each road"):
-        st.write(" → ".join(label(s) for s in row["site_ids"]))
+    with right:
+        lines = [dict(coords=line(r), minutes=r["travel_time_seconds"] / 60, km=r["distance_km"]) for r in routes]
+        alt_shortest = (dict(coords=line(shortest), minutes=shortest["travel_time_seconds"] / 60, km=shortest["distance_km"])
+                        if shortest and tuple(shortest["site_ids"]) != tuple(best["site_ids"]) else None)
+        st.iframe(traffic_map.traffic_map(sites, o, d, lines, picked, links, alt_shortest, speed_limit=speed,
+                                          basemap=basemap, height=600), height=610)
+        st.caption(f"Predicted traffic for {interval_text(row['target_interval'])} · drag to move, scroll to zoom, "
+                   "hover a road for its predicted vehicles and speed.")
+
+    st.markdown(f"##### Directions for route {picked + 1}")
+    steps = [f"{i}. **{label(e['From'])}** → **{label(e['To'])}**: {e['Road km']:.2f} km, "
+             f"{e['Seconds'] / 60:.1f} min, {speed_word(e['Speed (km/h)'], speed)} ({e['Speed (km/h)']:.0f} km/h)"
+             for i, e in enumerate(row["edge_details"], 1)]
+    st.markdown("\n".join(steps) if steps else "You are already there.")
+    with st.expander("Compare all routes"):
+        st.dataframe(pd.DataFrame([{
+            "Route": i + 1, "Travel time (min)": round(r["travel_time_seconds"] / 60, 1),
+            "Distance (km)": round(r["distance_km"], 2), "On empty roads (min)": round(r["free_flow_seconds"] / 60, 1),
+            "Intersections": len(r["site_ids"]) - 1,
+            "Path (SCATS sites)": " → ".join(map(str, r["site_ids"]))} for i, r in enumerate(routes)]), hide_index=True)
+    with st.expander("How does TBRGS choose a route?"):
+        st.markdown(HOW_IT_WORKS)
+    with st.expander(f"Technical details: travel time of each road on route {picked + 1}"):
         st.dataframe(pd.DataFrame(row["edge_details"]), hide_index=True)
-        st.write(f"Total {row['travel_time_seconds']:.1f} s")
-    which = {"end": "B's predicted flow", "start": "A's predicted flow",
-             "average": "the average of A's and B's predicted flows"}[flow_site]
-    st.caption(f"Each road A→B uses {which}{' per approach' if per_approach else ''} for the departure slot, "
-               "×4 for veh/h. " + f"Speed from the flow-speed curve (capped at {speed:.0f} km/h), time = road distance / speed + "
-               f"{delay:.0f} s per intersection. One flow snapshot is used for the whole trip.")
+        st.write(f"Total {row['travel_time_seconds']:.1f} s · {metrics.label(shown)} · {row['algorithm']}")
+        which = {"end": "B's predicted flow", "start": "A's predicted flow",
+                 "average": "the average of A's and B's predicted flows"}[flow_site]
+        st.caption(f"Each road A→B uses {which}{' per approach' if per_approach else ''} for the departure slot, "
+                   "×4 for veh/h. " + f"Speed from the flow-speed curve (capped at {speed:.0f} km/h), time = road "
+                   f"distance / speed + {delay:.0f} s per intersection. One flow snapshot is used for the whole trip.")
 
 
-def forecast_map(sites, forecast, horizon, selected):
-    values = forecast.snapshot(horizon)
-    rows = sites.assign(flow=sites.site_id.map(values))
-    rows["color"] = [[52, 168, 83] if v < 150 else [245, 166, 35] if v < 375 else [211, 74, 64] for v in rows.flow]
-    rows["radius"] = np.where(rows.site_id == selected, 115, 75)
-    rows["label"] = [f"SCATS {s} · {v:.1f} {UNITS}" for s, v in zip(rows.site_id, rows.flow)]
-    layer = pdk.Layer("ScatterplotLayer", rows, get_position="[lon, lat]", get_fill_color="color",
-                      get_radius="radius", radius_min_pixels=5, pickable=True)
-    view = pdk.ViewState(latitude=sites.lat.mean(), longitude=sites.lon.mean(), zoom=11)
-    return pdk.Deck(layers=[layer], initial_view_state=view, map_style=None, map_provider=None, tooltip={"text": "{label}"})
+def traffic_links(cfg, sites, forecast, horizon, speed_limit=None, delay=None, flow_site=None, per_approach=None):
+    """Directed road -> what the animated map needs (path, predicted km/h and vehicles/h, time), for one horizon.
+    Settings default to the configuration file (the Route Guidance sidebar can change them)."""
+    speed = float(speed_limit if speed_limit is not None else cfg["speed_limit_kmh"])
+    delay = float(delay if delay is not None else cfg["intersection_delay_s"])
+    flow_site = flow_site or cfg.get("edge_flow", "end")
+    per_approach = cfg.get("flow_per_approach", True) if per_approach is None else per_approach
+    graph = routing.road_graph(cfg, sites)
+    costs, details, traffic = routing.link_costs(graph, forecast, horizon, ds.approaches() if per_approach else None,
+                                                 speed, delay, flow_site)
+    names = dict(zip(sites.site_id, sites["name"]))
+    pos = sites.set_index("site_id")[["lon", "lat"]]
+    label = lambda s: f"{s} · {pretty(names.get(s))}"
+    return graph, costs, details, {e: {"path": graph[e][1] or pos.loc[list(e)].values.tolist(), "kmh": traffic[e][1],
+                              "veh_h": 4 * traffic[e][0], "km": graph[e][0], "minutes": costs[e] / 60,
+                              "label": f"{label(e[0])} → {label(e[1])}\n{4 * traffic[e][0]:.0f} vehicles/h per lane → "
+                                       f"{traffic[e][1]:.0f} km/h · {graph[e][0]:.2f} km in {costs[e] / 60:.1f} min"}
+                          for e in graph}
 
 
 def site_chart(f, site):
@@ -273,9 +323,22 @@ def forecast_page(cfg, dataset, sites, days):
         st.warning("Selected horizon unavailable for this model.")
         return
     st.caption(f"{metrics.label(model)} · {interval_text(f.interval(h))} · {len(f.ids)} SCATS sites")
-    st.pydeck_chart(forecast_map(sites, f, h, site), height=440)
-    st.caption("Predicted flow in vehicles/15 min/site · Green: Low (<150) · Amber: Moderate (150–<375) · Red: High (≥375)")
-    st.metric(f"SCATS {site} · {UNITS}", f"{f.snapshot(h)[site]:.1f}")
+    try:
+        links = traffic_links(cfg, sites, f, h)[3]
+    except EXPECTED_ERRORS:
+        links = None                       # no road graph: intersections only
+    left, right = st.columns([1, 2.6], gap="medium")
+    with left:
+        st.metric(f"SCATS {site} · {UNITS}", f"{f.snapshot(h)[site]:.1f}")
+        st.markdown(f"Predicted traffic **{h} minutes after {f.origin:%H:%M}** on {f.origin:%A %d %B %Y}. "
+                    "On the map every road shows its two directions side by side: dots are the predicted vehicles "
+                    "(more dots = more traffic) and the colour is the speed that traffic allows "
+                    "(green free-flowing, amber busy, red slow). Hover a road or an intersection for numbers.")
+    with right:
+        st.iframe(traffic_map.traffic_map(sites, links=links, focus=site, site_flows=f.snapshot(h),
+                                          speed_limit=float(cfg["speed_limit_kmh"]), height=520), height=530)
+        st.caption("Predicted flow in vehicles/15 min/site at each intersection (hover) · road colours: green "
+                   "free-flowing, amber busy (Moderate), red slow")
     site_chart(f, site)
 
 
@@ -361,7 +424,7 @@ def evaluation_page(cfg, dataset, sites, days):
         site_chart(f, site)
 
 
-def render(build_deck):
+def render():
     st.set_page_config(page_title="TBRGS", layout="wide")
     st.markdown("<style>.block-container{padding-top:2rem} [data-testid=stMetricValue]{font-size:1.9rem}</style>",
                 unsafe_allow_html=True)
@@ -380,7 +443,7 @@ def render(build_deck):
             st.sidebar.caption(f"{len(sites)} SCATS sites · {DATASET_LABELS[dataset]} · {days[0]:%d %b %Y} – "
                                f"{days[-1]:%d %b %Y} · tested from {ds.SPLITS[dataset][1]:%d %b %Y}")
         if page == PAGES[0]:
-            road_page(cfg, dataset, sites, days, build_deck)
+            road_page(cfg, dataset, sites, days)
         elif page == PAGES[1]:
             forecast_page(cfg, dataset, sites, days)
         else:

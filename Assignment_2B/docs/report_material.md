@@ -34,7 +34,7 @@ a road's time, model, date and time) live in `gui/config.json` and `gui/replay.j
    for the intersection.
 4. **Routes:** Yen's algorithm returns up to five fastest routes; every shortest-path call inside it is one of
    the unmodified Part A tree searches (A*, uniform-cost, greedy best-first, BFS, DFS, IDA*).
-5. **GUI** (Streamlit): Route Guidance, Traffic Forecast and Model Evaluation pages.
+5. **GUI** (Streamlit): Route Guidance, Traffic Forecast and Model Evaluation pages (section 6b).
 
 ## 3. Data processing
 
@@ -191,9 +191,28 @@ Route runs, 2000 (Warrigal Rd / Toorak Rd) -> 3002 (Barkers Rd / Denmark St), me
 - Which flow sets a road's time, 26 Oct 2006 08:00: end site B 11.3 min, start site A 12.0 min, average of the
   two 11.5 min (same route).
 
+## 6b. The GUI (screenshots in `docs/gui_screenshots/`)
+
+- **Route Guidance:** the sidebar asks three plain questions (where, when and which prediction, which Assignment A
+  search). After Find Routes, an **animated traffic map** shows every road as two lanes, one per direction, each
+  on its left-hand side, coloured by the speed the predicted traffic allows (green free-flowing, amber busy, red
+  slow), with moving dots for the predicted vehicles: more dots = more vehicles, faster dots = faster traffic (a
+  lane holds flow x length / speed vehicles, one dot per 10). The routes lie on top (blue = chosen, grey =
+  alternatives) and the **shortest route by distance**, what the Part A search finds without traffic, is a dashed
+  purple line. Next to the map: travel time, distance, **delay from traffic** (vs the same route on empty roads),
+  and one sentence comparing the fastest route with the shortest one; below it, turn-by-turn directions with each
+  road's speed in words. Tables and formulas are in expanders, with a "How does TBRGS choose a route?" explainer.
+- **Traffic Forecast:** the same animated map for any test time and horizon (15-60 min), the chosen site ringed,
+  and that site's observed history with the four predictions.
+- **Model Evaluation:** MAE / RMSE / MAPE by horizon for either test period, merged models next to the one-period
+  models, charts, training curves and a sample prediction.
+- Point to make in the report: the Assignment A searches find the **shortest** path on a static graph; TBRGS gives
+  them travel times from the **predicted traffic**, so the same searches return the **fastest** route for the
+  departure time, and the GUI shows both side by side.
+
 ## 7. Testing
 
-`tests/README.md` has the full table: 31 pytest checks in 22 scenario files, all passed, plus the
+`tests/README.md` has the full table: 32 pytest checks in 22 scenario files, all passed, plus the
 prototype's 18 cases and the Part A runner's 182 checks. Groups: data validation and processing (TC01, TC17,
 TC21), forecast windows and model inference against the training code (TC02-TC05, TC18, TC22), evaluation
 display (TC06), travel time and routing (TC07-TC13, TC19, TC20, real road graph in TC11), GUI pages driven

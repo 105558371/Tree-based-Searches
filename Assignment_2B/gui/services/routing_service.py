@@ -122,24 +122,18 @@ def top_paths(nodes, edges, origin, dest, k, search="uniform_cost_tree_search"):
     return sorted(accepted, key=lambda p: (sum(edges[e] for e in pairwise(p)), p))
 
 
-def routes(graph, forecast, origin, destination, k, horizon=15, approaches=None, algorithm="CUS1",
-           positions=None, speed_limit=60.0, delay=30.0, flow_site="end"):
-    """Up to k fastest routes. The models predict each site's total flow (all approaches). With `approaches`
-    (site -> number of approaches) an edge A->B uses B's flow per approach, i.e. the flow on one road into B,
-    which is what the flow-speed curve describes; site totals are mostly above its capacity of 1500 veh/h
-    in the daytime, which would give every road the same capped speed whatever the prediction.
-    `algorithm` is a Part A method code (ALGORITHMS); `positions` (site -> (lat, lon)) feeds its heuristic.
-    `flow_site` (FLOW_SITES) picks the flow of the end site B, the start site A or their average."""
-    if algorithm not in ALGORITHMS:
-        raise ValueError(f"Unknown search algorithm: {algorithm}")
+def link_costs(graph, forecast, horizon=15, approaches=None, speed_limit=60.0, delay=30.0, flow_site="end"):
+    """Travel time of every directed road A -> B under the predicted traffic, as routes() uses it.
+    Returns (seconds, details, traffic): link -> seconds; link -> table row; link -> (flow per 15 min, km/h).
+    The models predict each site's total flow (all approaches). With `approaches` (site -> number of approaches)
+    a site's flow is divided by its number of approaches, i.e. the flow on one road, which is what the flow-speed
+    curve describes; site totals are mostly above its capacity of 1500 veh/h in the daytime, which would give
+    every road the same capped speed whatever the prediction. `flow_site` (FLOW_SITES) picks the flow of the
+    end site B, the start site A or their average."""
     if flow_site not in FLOW_SITES:
         raise ValueError(f"Unknown flow site: {flow_site}")
     if not 0 < speed_limit <= 130 or not 0 <= delay <= 600:
         raise ValueError("Speed limit must be in (0, 130] km/h and the intersection delay in [0, 600] s.")
-    if origin not in forecast.ids or destination not in forecast.ids:
-        raise ValueError("Unknown origin or destination site.")
-    if type(k) is not int or not 1 <= k <= 5:
-        raise ValueError("Select between 1 and 5 routes.")
     if graph is None:
         raise Unavailable("Directed road graph unavailable.")
     flows = forecast.snapshot(horizon)
@@ -147,23 +141,57 @@ def routes(graph, forecast, origin, destination, k, horizon=15, approaches=None,
     pick = {"end": lambda a, b: site_flow(b), "start": lambda a, b: site_flow(a),
             "average": lambda a, b: (site_flow(a) + site_flow(b)) / 2}[flow_site]
     column = f"{FLOW_SITES[flow_site][1]} flow{' per approach' if approaches else ''} (veh/15 min)"
-    details, costs = {}, {}
+    costs, details, traffic = {}, {}, {}
     for (a, b), (km, geometry) in graph.items():
         flow = pick(a, b)
         seconds = edge_cost(km, flow, speed_limit, delay)
-        costs[a, b] = seconds
-        details[a, b] = {"From": a, "To": b, "Road km": km, column: flow,
-                         "Speed (km/h)": flow_to_speed(4 * flow, speed_limit), "Seconds": seconds}
+        speed = flow_to_speed(4 * flow, speed_limit)
+        costs[a, b], traffic[a, b] = seconds, (flow, speed)
+        details[a, b] = {"From": a, "To": b, "Road km": km, column: flow, "Speed (km/h)": speed, "Seconds": seconds}
+    return costs, details, traffic
+
+
+def routes(graph, forecast, origin, destination, k, horizon=15, approaches=None, algorithm="CUS1",
+           positions=None, speed_limit=60.0, delay=30.0, flow_site="end"):
+    """Up to k fastest routes in the predicted traffic (link_costs). `algorithm` is a Part A method code
+    (ALGORITHMS); `positions` (site -> (lat, lon)) feeds its heuristic."""
+    if algorithm not in ALGORITHMS:
+        raise ValueError(f"Unknown search algorithm: {algorithm}")
+    if graph is None:
+        raise Unavailable("Directed road graph unavailable.")
+    if origin not in forecast.ids or destination not in forecast.ids:
+        raise ValueError("Unknown origin or destination site.")
+    if type(k) is not int or not 1 <= k <= 5:
+        raise ValueError("Select between 1 and 5 routes.")
+    costs, details, _ = link_costs(graph, forecast, horizon, approaches, speed_limit, delay, flow_site)
     result = []
     name, search = ALGORITHMS[algorithm]
     nodes = search_positions(positions, speed_limit) or {s: (0.0, 0.0) for s in forecast.ids}
     for path in top_paths(nodes, costs, origin, destination, k, search):
-        edges = list(pairwise(path))
-        rows = [details[e] for e in edges]
-        geometry = [p for e in edges for p in graph[e][1]] if edges and all(graph[e][1] for e in edges) else None
-        result.append(dict(site_ids=path, edge_details=rows, distance_km=sum(r["Road km"] for r in rows),
-                           travel_time_seconds=sum(costs[e] for e in edges), geometry=geometry,
-                           model_id=forecast.model, dataset_id=forecast.dataset,
-                           target_interval=forecast.interval(horizon), algorithm=f"{name} (Part A) + Yen top-k",
-                           status="no travel" if len(path) == 1 else "ok"))
+        result.append(describe(graph, path, costs, details, speed_limit, delay)
+                      | dict(model_id=forecast.model, dataset_id=forecast.dataset,
+                             target_interval=forecast.interval(horizon), algorithm=f"{name} (Part A) + Yen top-k"))
     return result
+
+
+def describe(graph, path, costs, details, speed_limit=60.0, delay=30.0):
+    """One route: its roads, distance, travel time in the predicted traffic and with empty roads, map line."""
+    edges = list(pairwise(path))
+    rows = [details[e] for e in edges]
+    geometry = [p for e in edges for p in graph[e][1]] if edges and all(graph[e][1] for e in edges) else None
+    return dict(site_ids=path, edge_details=rows, distance_km=sum(r["Road km"] for r in rows),
+                travel_time_seconds=sum(costs[e] for e in edges),
+                free_flow_seconds=sum(edge_cost(graph[e][0], 0.0, speed_limit, delay) for e in edges),
+                geometry=geometry, status="no travel" if len(path) == 1 else "ok")
+
+
+def shortest_distance(graph, origin, destination, algorithm="AS", positions=None):
+    """The route with the fewest road kilometres: the same Part A search on distance alone, i.e. what
+    Assignment 2A finds without any traffic prediction. Positions are given in km, so the straight-line
+    heuristic is a lower bound on road distance. None when there is no path."""
+    if algorithm not in ALGORITHMS:
+        raise ValueError(f"Unknown search algorithm: {algorithm}")
+    sites = {s for link in graph for s in link}
+    nodes = search_positions(positions, 3600.0) or {s: (0.0, 0.0) for s in sites}
+    paths = top_paths(nodes, {e: km for e, (km, _) in graph.items()}, origin, destination, 1, ALGORITHMS[algorithm][1])
+    return paths[0] if paths else None

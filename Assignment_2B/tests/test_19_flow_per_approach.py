@@ -21,3 +21,21 @@ def test_per_approach_flow_keeps_predictions_in_play(graph, snapshot):
     assert split[0]["travel_time_seconds"] < totals[0]["travel_time_seconds"]
     # sites missing from the approach table keep their total (divide by 1)
     assert routes(graph, peak, 2000, 3002, 1, approaches={}) == routes(graph, peak, 2000, 3002, 1)
+
+
+def test_map_lanes_show_predicted_traffic_both_ways(graph, snapshot, sites):
+    """The animated map draws each direction of a road as its own lane, left of its direction of travel, with
+    more moving dots and a slower colour where more traffic is predicted."""
+    import math
+    from services import routing_service as routing
+    from traffic_map import map_data, offset_left
+    costs, details, traffic = routing.link_costs(graph, snapshot("08:00"), approaches=None)
+    links = {e: {"path": [[145.0, -37.8], [145.0, -37.81]], "kmh": traffic[e][1], "veh_h": 4 * traffic[e][0],
+                 "km": graph[e][0], "minutes": costs[e] / 60, "label": str(e)} for e in graph}
+    lanes = {(l["a"], l["b"]): l for l in map_data(sites, 2000, 3002, links=links)["lanes"]}
+    busy, quiet = lanes[2000, 2100], lanes[2100, 3002]          # 375 vs 0 vehicles/15 min at the end site
+    assert busy["dots"] > quiet["dots"] and busy["kmh"] < quiet["kmh"] and busy["colour"] == [234, 67, 53]
+    south = offset_left([[145.0, -37.8], [145.0, -37.81]])       # heading south: the left side is east
+    north = offset_left([[145.0, -37.81], [145.0, -37.8]])       # heading north: the left side is west
+    assert south[0][0] > 145.0 > north[0][0]
+    assert math.isclose((south[0][0] - north[0][0]) * 111_320 * math.cos(math.radians(37.805)), 32, rel_tol=0.01)

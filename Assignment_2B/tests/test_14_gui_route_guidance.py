@@ -1,5 +1,14 @@
-import json
 from services import metrics_service as metrics
+from traffic_map import read_data
+
+
+def metric(app, label):
+    return next(m.value for m in app.metric if m.label == label)
+
+
+def map_data(app):
+    """The data of the animated route map (an iframe page)."""
+    return read_data(app.get("iframe")[0].proto.srcdoc)
 
 
 def test_route_widgets_map_and_summary(ui):
@@ -20,23 +29,27 @@ def test_route_widgets_map_and_summary(ui):
     app.slider[0].set_value(2).run()
     find().click().run()
     assert calls[-1][1].hour == 3
-    assert app.metric[0].value == "4.0 min" and len(app.radio[0].options) >= 2
+    assert metric(app, "Travel time") == "4.0 min" and len(app.radio[0].options) >= 2
     routes = next(w for w in app.radio if w.label == "Route")
     assert len(routes.options) == 2
     routes.set_value(1).run()
-    assert app.metric[0].value == "4.5 min" and app.metric[1].value == "3.50 km"
-    deck = json.loads(app.get("deck_gl_json_chart")[0].proto.json)
-    selected = next(l for l in deck["layers"] if l.get("getColor") == [66, 133, 244])
-    assert {r["route"] for r in selected["data"]} == {1}
+    assert metric(app, "Travel time") == "4.5 min" and metric(app, "Distance") == "3.50 km"
+    shown = map_data(app)
+    assert shown["selected"] == 1 and [r["route"] for r in shown["routes"]] == [0, 1]
+    # every directed road is a lane with moving traffic; the 03:00 fixture has no vehicles, so all run at the limit
+    lanes = {(l["a"], l["b"]): l for l in shown["lanes"]}
+    assert set(lanes) == {(2000, 2100), (2100, 3002), (2000, 2200), (2200, 3002)}
+    assert all(l["kmh"] == 60 and l["colour"] == [52, 168, 83] and l["dots"] == 1 for l in lanes.values())
+    assert any("Delay from traffic" == m.label for m in app.metric)
     edges = next(t.value for t in app.dataframe if "To" in t.value)
     assert list(edges.To) == [2200, 3002]
     routes_table = next(t.value for t in app.dataframe if "Path (SCATS sites)" in t.value)
     assert list(routes_table.Route) == [1, 2] and routes_table["Path (SCATS sites)"][1] == "2000 → 2200 → 3002"
     app.selectbox(key="end_site").set_value(2000).run()
     find().click().run()
-    assert app.metric[0].value == "0.0 min"
+    assert metric(app, "Travel time") == "0.0 min"
     app.selectbox(key="model_research_2014_2026").set_value(metrics.ENSEMBLE).run()     # no checkpoint here
     assert find().disabled and not app.metric
-    cleared = json.loads(app.get("deck_gl_json_chart")[0].proto.json)
-    assert all(not layer["data"] for layer in cleared["layers"] if layer["@@type"] == "PathLayer")
+    cleared = map_data(app)
+    assert not cleared["routes"] and not cleared["lanes"] and cleared["shortest"] is None
     assert not app.exception
