@@ -1,13 +1,13 @@
 # Assignment 2B test execution report
 
-**Latest run (29 November 2026, Linux, Python 3.12): 24 of 24 pytest checks passed across 19 scenario files
-(TC01-TC19), 18 of 18 prototype cases passed (`gui/tests`, October 2006 data), and the Assignment 2A runner passed
+**Latest run (29 November 2026, Linux, Python 3.12): 25 of 25 pytest checks passed across 20 scenario files
+(TC01-TC20), 18 of 18 prototype cases passed (`gui/tests`, October 2006 data), and the Assignment 2A runner passed
 182 of 182 checks.** Nothing was skipped: the real road graph (`research/external/road_edges.csv`), the research
 cache and the October 2006 cache were all present.
 
 | Evidence group | Passed | Failed | Skipped | What ran |
 |---|---:|---:|---:|---|
-| Offline service/data/routing checks | 12 | 0 | 0 | Controlled service/graph checks, TC01, TC06 and TC19 |
+| Offline service/data/routing checks | 13 | 0 | 0 | Controlled service/graph checks, TC01, TC06, TC19 and TC20 |
 | Offline Streamlit GUI interactions | 3 | 0 | 0 | The real pages and widgets with deterministic forecasts (TC14-TC16) |
 | Real model inference, 2014-2026 models | 4 | 0 | 0 | LSTM, GRU, Graph WaveNet, three-seed STAEformer ensemble (TC03-TC05) |
 | Real model inference, October 2006 models | 3 | 0 | 0 | LSTM, GRU and STAEformer trained on the assignment data (TC18) |
@@ -16,7 +16,7 @@ cache and the October 2006 cache were all present.
 | Prototype test cases (`gui/tests/run_tests.py`) | 18 | 0 | 0 | Data, LSTM/GRU/CNN training, routing and GUI on the October 2006 file |
 | Existing Assignment 2A regression | 182 | 0 | 0 | Original runner and expected.csv |
 
-Evidence: [JUnit XML](results/junit-20261129-135729.xml), [pytest console](results/all-20261129-135729.txt),
+Evidence: [JUnit XML](results/junit-20261129-155523.xml), [pytest console](results/all-20261129-155523.txt),
 [prototype results](results/prototype-20261129-030054.csv), [Assignment 2A console](results/a2a-20261129-030054.txt).
 
 ## Reproduce (from the repository root)
@@ -54,6 +54,7 @@ On Windows PowerShell set `$env:PYTHONPATH = (Resolve-Path .).Path` instead of `
 | [TC17](test_17_oct2006_data_processing.py) | Provided `Scats Data October 2006.xls` (4,192 approach rows) | `data/make_oct2006.py` gives 1,210 site-days for 40 sites; vehicle count unchanged; matches the committed CSV; all positions inside Boroondara (the (0, 0) row of 4266 dropped); the training cache holds the same counts in 15-minute steps. | PASS |
 | [TC18](test_18_oct2006_models.py) | LSTM, GRU and STAEformer trained on 1-21 Oct 2006, a fully observed noon window on the held-out days | GUI forecast equals the network applied directly to the scaled input (rtol 1e-5); four steps for 40 sites; summed flow within 25% of the observed flow. | 3 PASS |
 | [TC19](test_19_flow_per_approach.py) | 375 vehicles/15 min at a junction with 4 approaches | Edge cost uses 93.75/15 min per approach: speed below 60 but well above the 32 km/h capacity speed the site total gives; route faster than with totals; sites without an approach count keep their total. | PASS |
+| [TC20](test_20_edge_flow_site.py) | 375 vehicles/15 min at junction 2100, 0 elsewhere; road flow from the end site, the start site or their average | End site (default): 375 on 2000->2100, 0 on 2100->3002; start site: the reverse; average: 187.5 on both, and the route time is the sum of those edge costs; an unknown option is rejected. | PASS |
 
 
 **What changed since the 26 November run.** The directed road graph is now in the repository, so TC11's real
@@ -61,7 +62,7 @@ route runs (previously skipped). The GUI's main models are the LSTM and GRU with
 STAEformer ensemble; TC14-TC16 select them. Graph WaveNet uses the graph stored in its checkpoint (the site-4266
 position fix changed the distance graph). The GUI now reproduces the scored models: its inputs use the
 research gap filling except for a gap still open at the forecast time. TC17-TC19 cover the October 2006 data
-and models and the per-approach flow used for travel time.
+and models and the per-approach flow used for travel time; TC20 the choice of end site, start site or average flow.
 
 ## Manual browser checklist
 

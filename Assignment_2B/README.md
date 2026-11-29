@@ -30,7 +30,8 @@ works without training. The GUI has three pages:
 - **Route Guidance** (sidebar inputs): dataset (October 2006 or 2014-2026), origin and destination SCATS sites
   (with intersection names), date and time (presets 03:00 / 08:00 / 17:00), prediction model (LSTM, GRU,
   STAEformer), the Part A search algorithm (A*, uniform-cost, greedy best-first, BFS, DFS, IDA*), the number of
-  routes (1-5), and travel-time settings (speed limit, delay per intersection, flow per approach). **Find Routes**
+  routes (1-5), and travel-time settings (speed limit, delay per intersection, which site's flow sets a road's time:
+  end site B, start site A or the average of both, and flow per approach). **Find Routes**
   shows up to five routes on the map with their travel time and distance, a table of every route's path, the
   travel time of each road, and the sites coloured by predicted speed. Other models can be compared side by side.
 - **Traffic Forecast:** the predicted flow at all 40 sites for any held-out time, and one site's history and
@@ -50,7 +51,7 @@ Assignment_2B/
 ├── core/          travel_time.py (flow -> speed -> time), coordinate correction (coords_mapping.py, sites_aligned.json)
 ├── gui/           app.py (Streamlit GUI), services/ (data, models, routing, metrics), config.json, replay.json
 │                  tbrgs/ + train.py: the first prototype (LSTM/GRU/CNN on 2006 approach averages), `streamlit run gui/app.py -- --prototype`
-├── tests/         19 pytest scenario files (24 checks) and the test report (tests/README.md)
+├── tests/         20 pytest scenario files (25 checks) and the test report (tests/README.md)
 ├── outputs/       weights/research/*.pt and logs/research/*_metrics.json for every trained model
 └── docs/          report material, insights, Part C notes
 ```
@@ -124,7 +125,8 @@ statistics, cyclical time and MCG/Australian Open events. The full story is in `
   their road distance (OpenStreetMap, `research/road_graph.py`) and the street shape of each link
   (`research/road_geometry.py`), so the map draws routes along the roads.
 - **Edge cost A -> B** (`core/travel_time.py`, Traffic Flow to Travel Time Conversion v1.0): the predicted flow at
-  B for the departure slot -> veh/h -> speed from flow = -1.4648 s^2 + 93.75 s (under-capacity branch, capped
+  B (the assignment brief; the GUI can also use the start site A, as in the conversion guide, or the average of A
+  and B; `"edge_flow"` in `gui/config.json`) for the departure slot -> veh/h -> speed from flow = -1.4648 s^2 + 93.75 s (under-capacity branch, capped
   at 60 km/h), time = distance / speed + 30 s for the intersection.
 - **Flow per approach:** the models predict a site's total over all its approaches, but the flow-speed curve is for
   one road. In the daytime 76-82% of site totals are above the curve's capacity (1500 veh/h), which would give
@@ -140,10 +142,10 @@ statistics, cyclical time and MCG/Australian Open events. The full story is in `
 ## 5. Tests
 
 ```bash
-python -m pytest Assignment_2B/tests -q        # from the repository root: 24 checks in 19 scenario files
+python -m pytest Assignment_2B/tests -q        # from the repository root: 25 checks in 20 scenario files
 ```
 
-Results and the scenario table are in `tests/README.md` (24/24 passed, plus the prototype's 18 cases and the
+Results and the scenario table are in `tests/README.md` (25/25 passed, plus the prototype's 18 cases and the
 Part A runner's 182 checks).
 
 ## Known limitations

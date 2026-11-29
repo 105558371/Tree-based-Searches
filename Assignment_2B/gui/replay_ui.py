@@ -84,11 +84,17 @@ def travel_settings(cfg):
         speed = st.number_input("Speed limit (km/h)", 10, 130, int(cfg["speed_limit_kmh"]), step=5, key="speed_limit")
         delay = st.number_input("Delay per intersection (s)", 0, 300, int(cfg["intersection_delay_s"]), step=5,
                                 key="intersection_delay")
+        codes = list(routing.FLOW_SITES)
+        flow_site = st.radio("Flow that sets the time of road A→B", codes, key="edge_flow",
+                             index=codes.index(cfg.get("edge_flow", "end")),
+                             format_func=lambda c: routing.FLOW_SITES[c][0],
+                             help="The assignment brief uses the predicted flow at the end site B, the travel-time "
+                                  "conversion guide the flow at the start site A; or use the average of both.")
         per_approach = st.checkbox("Use flow per approach", bool(cfg.get("flow_per_approach", True)),
                                    key="per_approach", help="Divide a site's predicted total by its number of "
                                    "approaches (roads into it): the flow-speed curve describes one road.")
         basemap = st.checkbox("Street map background", bool(cfg.get("street_map", True)), key="street_map")
-    return float(speed), float(delay), per_approach, basemap
+    return float(speed), float(delay), flow_site, per_approach, basemap
 
 
 def save_defaults(values):
@@ -96,7 +102,8 @@ def save_defaults(values):
     main, replay = ds.GUI / "config.json", ds.GUI / "replay.json"
     a, b = json.loads(main.read_text()), json.loads(replay.read_text())
     a.update({k: v for k, v in values.items() if k in ("default_origin", "default_destination", "k_routes",
-              "speed_limit_kmh", "intersection_delay_s", "flow_per_approach", "search_algorithm", "street_map")})
+              "speed_limit_kmh", "intersection_delay_s", "edge_flow", "flow_per_approach", "search_algorithm",
+              "street_map")})
     b.update({k: v for k, v in values.items() if k in ("dataset", "time") or k.startswith("model_")})
     main.write_text(json.dumps(a, indent=2) + "\n")
     replay.write_text(json.dumps(b, indent=2) + "\n")
@@ -133,10 +140,11 @@ def road_page(cfg, dataset, sites, days, build_deck):
                                      format_func=lambda c: f"{routing.ALGORITHMS[c][0]} ({c})")
     k = st.sidebar.slider("Number of routes", 1, 5, cfg["k_routes"])
     compare = st.sidebar.multiselect("Also compare models", [r for r in runs if r != model], format_func=metrics.label)
-    speed, delay, per_approach, basemap = travel_settings(cfg)
+    speed, delay, flow_site, per_approach, basemap = travel_settings(cfg)
     if st.sidebar.button("Save these settings as defaults", help="Writes gui/config.json and gui/replay.json"):
         save_defaults({"default_origin": int(o), "default_destination": int(d), "k_routes": int(k),
-                       "speed_limit_kmh": speed, "intersection_delay_s": delay, "flow_per_approach": per_approach,
+                       "speed_limit_kmh": speed, "intersection_delay_s": delay, "edge_flow": flow_site,
+                       "flow_per_approach": per_approach,
                        "search_algorithm": algorithm, "street_map": basemap, "dataset": dataset,
                        "time": f"{when:%H:%M}", f"model_{dataset}": model})
         st.sidebar.success("Saved to config.json and replay.json")
@@ -156,9 +164,11 @@ def road_page(cfg, dataset, sites, days, build_deck):
         for r in [model, *compare]:
             f = models.forecast(dataset, r, when, cfg)
             out[r] = (f, routing.routes(graph, f, o, d, k, approaches=approaches, algorithm=algorithm,
-                                        positions=positions, speed_limit=speed, delay=delay))
+                                        positions=positions, speed_limit=speed, delay=delay,
+                                        flow_site=flow_site))
         return out
-    result = action("Find Routes", (dataset, when, model, tuple(compare), o, d, k, algorithm, speed, delay, per_approach),
+    result = action("Find Routes", (dataset, when, model, tuple(compare), o, d, k, algorithm, speed, delay, flow_site,
+                     per_approach),
                     " ".join(dict.fromkeys(r for r in reasons if r)), calculate, button_area=st)
     left, center, right = st.columns([1.15, 2.6, 1.15])
     left.subheader("Routes")
@@ -188,7 +198,7 @@ def road_page(cfg, dataset, sites, days, build_deck):
         st.pydeck_chart(build_deck(sites, o, d, lines, picked, basemap=basemap,
                                    speeds=predicted_speeds(forecast, per_approach, speed)), height=560)
         st.caption("A = origin · B = destination · Blue = selected route · Grey = alternatives · Each site is coloured by "
-                   f"the predicted speed on roads into it: green ≥ {0.9*speed:.0f} km/h, amber "
+                   f"the speed its predicted flow gives: green ≥ {0.9*speed:.0f} km/h, amber "
                    f"{0.75*speed:.0f}–{0.9*speed:.0f}, red < {0.75*speed:.0f} (hover for flow and speed).")
     with right:
         st.metric("Est. travel time", f"{row['travel_time_seconds']/60:.1f} min")
@@ -209,9 +219,10 @@ def road_page(cfg, dataset, sites, days, build_deck):
         st.write(" → ".join(label(s) for s in row["site_ids"]))
         st.dataframe(pd.DataFrame(row["edge_details"]), hide_index=True)
         st.write(f"Total {row['travel_time_seconds']:.1f} s")
-    st.caption(("Each road A→B uses B's predicted flow per approach for the departure slot, ×4 for veh/h. "
-                if per_approach else "Each road A→B uses B's predicted flow for the departure slot, ×4 for veh/h. ")
-               + f"Speed from the flow-speed curve (capped at {speed:.0f} km/h), time = road distance / speed + "
+    which = {"end": "B's predicted flow", "start": "A's predicted flow",
+             "average": "the average of A's and B's predicted flows"}[flow_site]
+    st.caption(f"Each road A→B uses {which}{' per approach' if per_approach else ''} for the departure slot, "
+               "×4 for veh/h. " + f"Speed from the flow-speed curve (capped at {speed:.0f} km/h), time = road distance / speed + "
                f"{delay:.0f} s per intersection. One flow snapshot is used for the whole trip.")
 
 

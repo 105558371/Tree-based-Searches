@@ -27,6 +27,14 @@ ALGORITHMS = {
     "CUS2": ("IDA* (fewest moves)", "iterative_deepening_a_star"),
 }
 
+# Which predicted flow sets the travel time of road A -> B: code -> (name, column tag). The assignment brief uses
+# the flow at the end site B; the Traffic Flow to Travel Time Conversion guide uses the starting site A.
+FLOW_SITES = {
+    "end": ("End site B (assignment brief)", "B"),
+    "start": ("Start site A (conversion guide)", "A"),
+    "average": ("Average of A and B", "A/B average"),
+}
+
 
 def search_positions(positions, speed_limit=60.0):
     """Site -> (x, y) in "seconds at the speed limit": local km times 3600 / speed_limit. The straight-line
@@ -115,14 +123,17 @@ def top_paths(nodes, edges, origin, dest, k, search="uniform_cost_tree_search"):
 
 
 def routes(graph, forecast, origin, destination, k, horizon=15, approaches=None, algorithm="CUS1",
-           positions=None, speed_limit=60.0, delay=30.0):
+           positions=None, speed_limit=60.0, delay=30.0, flow_site="end"):
     """Up to k fastest routes. The models predict each site's total flow (all approaches). With `approaches`
     (site -> number of approaches) an edge A->B uses B's flow per approach, i.e. the flow on one road into B,
     which is what the flow-speed curve describes; site totals are mostly above its capacity of 1500 veh/h
     in the daytime, which would give every road the same capped speed whatever the prediction.
-    `algorithm` is a Part A method code (ALGORITHMS); `positions` (site -> (lat, lon)) feeds its heuristic."""
+    `algorithm` is a Part A method code (ALGORITHMS); `positions` (site -> (lat, lon)) feeds its heuristic.
+    `flow_site` (FLOW_SITES) picks the flow of the end site B, the start site A or their average."""
     if algorithm not in ALGORITHMS:
         raise ValueError(f"Unknown search algorithm: {algorithm}")
+    if flow_site not in FLOW_SITES:
+        raise ValueError(f"Unknown flow site: {flow_site}")
     if not 0 < speed_limit <= 130 or not 0 <= delay <= 600:
         raise ValueError("Speed limit must be in (0, 130] km/h and the intersection delay in [0, 600] s.")
     if origin not in forecast.ids or destination not in forecast.ids:
@@ -132,13 +143,16 @@ def routes(graph, forecast, origin, destination, k, horizon=15, approaches=None,
     if graph is None:
         raise Unavailable("Directed road graph unavailable.")
     flows = forecast.snapshot(horizon)
+    site_flow = lambda s: float(flows[s]) / (approaches.get(s, 1) if approaches else 1)
+    pick = {"end": lambda a, b: site_flow(b), "start": lambda a, b: site_flow(a),
+            "average": lambda a, b: (site_flow(a) + site_flow(b)) / 2}[flow_site]
+    column = f"{FLOW_SITES[flow_site][1]} flow{' per approach' if approaches else ''} (veh/15 min)"
     details, costs = {}, {}
     for (a, b), (km, geometry) in graph.items():
-        flow = float(flows[b]) / (approaches.get(b, 1) if approaches else 1)
+        flow = pick(a, b)
         seconds = edge_cost(km, flow, speed_limit, delay)
         costs[a, b] = seconds
-        details[a, b] = {"From": a, "To": b, "Road km": km,
-                         ("B flow per approach (veh/15 min)" if approaches else "B flow (veh/15 min)"): flow,
+        details[a, b] = {"From": a, "To": b, "Road km": km, column: flow,
                          "Speed (km/h)": flow_to_speed(4 * flow, speed_limit), "Seconds": seconds}
     result = []
     name, search = ALGORITHMS[algorithm]
