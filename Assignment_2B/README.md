@@ -65,7 +65,7 @@ Assignment_2B/
 │                  tbrgs/ + train.py: the first prototype (LSTM/GRU/CNN on 2006 approach averages), `streamlit run gui/app.py -- --prototype`
 ├── tests/         24 pytest scenario files (40 checks) and the test report (tests/README.md)
 ├── outputs/       weights/research/*.pt and logs/research/*_metrics.json for every trained model
-└── docs/          report material, insights, Part C notes
+└── docs/          report/ (the report, PDF and Word), report material, GUI screenshots, insights, Part C notes
 ```
 
 ## 1. Data processing
